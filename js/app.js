@@ -439,9 +439,32 @@ if ("serviceWorker" in navigator) {
 }
 openSharedFile();
 
+// エクスプローラーでタップした図面: ?src=<署名つきのアドレス> で開かれたとき、取りに行って開く
+async function openFromSrc() {
+  const params = new URLSearchParams(location.search);
+  const raw = params.get("src");
+  if (!raw) return;
+  params.delete("src");
+  const query = params.toString();
+  history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash);
+  const target = pickDrawingUrl(raw, EXPLORER_HOSTS);
+  if (!target) {
+    setStatus("図面のアドレスではないため、開きません。エクスプローラーを開き直してから、もう一度タップしてください");
+    return;
+  }
+  setStatus(`エクスプローラーから「${target.name}」を取得しています…`);
+  try {
+    await openFile(await fetchDrawing(target));
+  } catch (err) {
+    setStatus(err.message);
+  }
+}
+const hasSrc = new URLSearchParams(location.search).has("src");
+openFromSrc();
+
 // アプリを開いたとき、前回の図面があれば、自動で開く(共有で受け取った図面があるときは、そちらを優先する)
 (async () => {
-  if (new URLSearchParams(location.search).has("shared") || /[#&](code|error)=/.test(location.hash)) return;
+  if (hasSrc || new URLSearchParams(location.search).has("shared") || /[#&](code|error)=/.test(location.hash)) return;
   const last = await library.last();
   if (last && !state.model) {
     setStatus(`前回の図面を開いています: ${last.name}`);
