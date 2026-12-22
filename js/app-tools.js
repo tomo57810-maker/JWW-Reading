@@ -350,6 +350,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   }
 
   for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => tools.setMode(b.dataset.tool));
+  viewer.onSwipeBack = () => tools.setMode("move"); // 右から左へのスワイプ: どのコマンドからも「画面」に戻る
   // キー操作: Esc・Ctrl+Z=戻る(Jw_cadと同じ)、Delete=選んだ図形を消去
   document.addEventListener("keydown", (ev) => {
     if (!edits || document.querySelector("dialog[open]")) return;

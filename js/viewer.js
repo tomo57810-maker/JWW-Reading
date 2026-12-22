@@ -9,6 +9,8 @@ const MAX_ZOOM_OVER_FIT = 400;
 
 const TOUCH_PLACE_DELAY_MS = 120; // 点を置くモードで、指を離してから点を置くまでの待ち(2本目の指が来るかを見る)
 const MULTI_TOUCH_GUARD_MS = 300; // 2本指の操作の直後、この間に触れた1本目の指は、ツールに渡さない
+const SWIPE_BACK_MS = 700; // 右から左へのスワイプ(画面に戻る)とみなす、指が触れている時間の上限
+const SWIPE_BACK_MIN_PX = 90; // 左へ動かす距離の下限
 const LONG_PRESS_MS = 450; // 指の長押し(自由点)とみなす時間
 const LONG_PRESS_MOVE_PX = 10; // これ以上指が動いたら、長押しではない
 
@@ -37,6 +39,7 @@ export class Viewer {
     this.longPressTimer = 0;
     this.panPointerId = null; // 中ボタンで画面を動かしている指(マウス)
     this.panAt = null;
+    this.onSwipeBack = () => {}; // 右から左へのスワイプで、いまのコマンドをやめて「画面」に戻るとき
     this.onLongPress = () => {}; // 長押しで自由点に切り替わったとき
     this.multiAt = -Infinity; // 2本以上の指が触れていた、いちばん新しい時刻
     this.overlay = null; // 図面の上に、注釈などを描く関数 ({ ctx, view, dpr, width, height }) => void
@@ -46,6 +49,17 @@ export class Viewer {
   }
 
   /** 読み込んだ図面を表示する。 */
+  /** 指が離れたとき、右から左へのスワイプか。ドラッグで操作するコマンド(選択・赤ペン)は、図面の右寄りから始めたときだけ。 */
+  #isSwipeBack(p, now) {
+    const s = this.swipe;
+    this.swipe = null;
+    if (!s || !this.tool || this.pointers.size > 1 || now - this.multiAt < MULTI_TOUCH_GUARD_MS) return false;
+    const dx = p.x - s.x, dy = p.y - s.y;
+    if (now - s.t > SWIPE_BACK_MS || dx > -SWIPE_BACK_MIN_PX || Math.abs(dy) > Math.abs(dx) * 0.6) return false;
+    if (["select", "pen"].includes(this.tool.mode)) return s.x > this.#cssSize().width * 0.7;
+    return true;
+  }
+
   setModel(model, hiddenLayers = new Set()) {
     this.model = model;
     this.entities = model.entities;
@@ -400,6 +414,7 @@ export class Viewer {
         this.toolPointerId = ev.pointerId;
         this.toolFlags = ev.pointerType === "mouse" ? (ev.button === 2 ? { read: true } : { free: true }) : {};
         this.toolDownAt = p;
+        this.swipe = ev.pointerType === "touch" ? { x: p.x, y: p.y, t: now } : null;
         this.tool.down(toolPoint(p));
         this.#schedule();
         if (ev.pointerType !== "mouse" && placing()) {
@@ -455,6 +470,7 @@ export class Viewer {
     });
     const end = (ev, cancelled) => {
       const p = local(ev);
+      const now0 = performance.now();
       if (ev.pointerId === this.panPointerId) {
         this.panPointerId = null;
         return;
@@ -463,7 +479,10 @@ export class Viewer {
       if (this.pointers.size >= 2) this.multiAt = performance.now(); // 2本指の操作が終わった時刻
       if (ev.pointerId === this.toolPointerId) {
         this.toolPointerId = null;
-        if (cancelled) this.tool?.abort?.();
+        if (!cancelled && this.#isSwipeBack(p, now0)) {
+          // 右から左へ、すばやく払った: 点は置かず、いまのコマンドをやめて「画面」に戻る
+          this.onSwipeBack();
+        } else if (cancelled) this.tool?.abort?.();
         else if (ev.pointerType === "touch" && placing()) {
           // すぐには置かず、少し待つ。その間に2本目の指が触れたら、2本指の操作とみなして、置かない
           const tool = this.tool;
