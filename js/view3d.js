@@ -1,13 +1,21 @@
-// 3D表示。three.js(vendor/)を使い、部品(parts3d.js が作る形)と、床に敷く平面図を表示する。
-// 指1本で回す、2本で拡大・移動(OrbitControlsの既定)。
+// 3D表示。three.js(vendor/)を使い、部品(parts3d.js が作る形)と、床に敷く平面図(線と文字)を表示する。
+// 指1本で回す、2本で拡大・移動(OrbitControlsの既定)。部品をタップすると選べる。
 import { aciToRgb } from "./aci.js";
 import { segmentsOf } from "./parts3d.js";
 
-const WALL_DEFAULT = [150, 160, 172];
+const WALL_DEFAULT = [206, 210, 214];
 const PIPE_DEFAULT = [30, 111, 217];
+const GLASS = [120, 190, 235];
+const DOOR = [176, 140, 98];
+const TUBE_SIDES = 14;
+const TAP_PX = 8; // 指がこれ以上動いたら、タップではなく、回す・動かす操作
+const MAX_TEXTURE = 4096;
 
-function partColor(aci, kind) {
-  if (!Number.isInteger(aci) || aci === 7 || aci === 0) return kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
+function partColor(s) {
+  if (s.mat === "glass") return GLASS;
+  if (s.mat === "door") return DOOR;
+  const aci = s.color;
+  if (!Number.isInteger(aci) || aci === 7 || aci === 0) return s.kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
   return aciToRgb(aci, false);
 }
 
@@ -17,14 +25,15 @@ export class View3D {
     this.canvas = canvas;
     this.ready = null;
     this.T = null; // three.js
-    this.renderer = null;
-    this.scene = null;
-    this.camera = null;
-    this.controls = null;
-    this.partsGroup = null;
-    this.planLines = null;
-    this.bounds = null; // 表示物を囲む箱(m)
+    this.onPick = () => {}; // 部品をタップしたとき(部品の番号、または null)
+    this.bounds = null; // 部品を囲む箱(m)
+    this.planBounds = null;
+    this.selected = null;
+    this.xray = false;
+    this.pickables = []; // { mesh, starts, ids }: 三角形の番号から、部品を引く表
     this.raf = 0;
+    this.dirty = true;
+    this.anim = null;
   }
 
   async #init() {
@@ -34,17 +43,23 @@ export class View3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.scene = new T.Scene();
     this.scene.background = new T.Color(0xeef1f5);
-    this.camera = new T.PerspectiveCamera(45, 1, 0.05, 5000);
-    this.scene.add(new T.HemisphereLight(0xffffff, 0x8890a0, 1.6));
-    const sun = new T.DirectionalLight(0xffffff, 1.4);
-    sun.position.set(-6, 12, 8);
+    this.camera = new T.PerspectiveCamera(40, 1, 0.05, 5000);
+    this.scene.add(new T.HemisphereLight(0xffffff, 0x9aa2b0, 1.9));
+    const sun = new T.DirectionalLight(0xffffff, 1.7);
+    sun.position.set(-7, 12, 5);
     this.scene.add(sun);
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
-    this.controls.screenSpacePanning = true;
+    this.controls.dampingFactor = 0.12;
+    this.controls.screenSpacePanning = false; // 2本指で動かすとき、床に沿って動く
+    this.controls.zoomToCursor = true;
+    this.controls.addEventListener("change", () => (this.dirty = true));
+    this.controls.addEventListener("start", () => (this.anim = null));
     this.partsGroup = new T.Group();
-    this.scene.add(this.partsGroup);
-    this.scene.add(new T.AxesHelper(1));
+    this.planGroup = new T.Group();
+    this.markGroup = new T.Group();
+    this.scene.add(this.partsGroup, this.planGroup, this.markGroup);
+    this.#bindTap();
   }
 
   async init() {
@@ -52,85 +67,229 @@ export class View3D {
     await this.ready;
   }
 
+  #bindTap() {
+    let down = null;
+    this.canvas.addEventListener("pointerdown", (ev) => (down = down ? { multi: true } : { x: ev.clientX, y: ev.clientY, id: ev.pointerId }));
+    this.canvas.addEventListener("pointercancel", () => (down = null));
+    this.canvas.addEventListener("pointerup", (ev) => {
+      const d = down;
+      if (d?.multi) {
+        if (!ev.isPrimary) return;
+        down = null;
+        return;
+      }
+      down = null;
+      if (!d || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > TAP_PX) return;
+      const r = this.canvas.getBoundingClientRect();
+      this.onPick(this.pickAt(ev.clientX - r.left, ev.clientY - r.top));
+    });
+  }
+
+  /** 画面の点にある部品の番号。配管は細いので、まわりも少し調べる。 */
+  pickAt(px, py) {
+    const T = this.T, w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const ray = new T.Raycaster();
+    this.scene.updateMatrixWorld();
+    const cast = (x, y) => {
+      ray.setFromCamera(new T.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
+      let best = null;
+      for (const p of this.pickables) {
+        const hit = ray.intersectObject(p.mesh, false)[0];
+        if (!hit) continue;
+        // 壁を透かしているときは、配管を先に選ぶ
+        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0);
+        if (!best || d < best.d) best = { d, id: p.idAt(hit.faceIndex), kind: p.kind, at: hit.point };
+      }
+      return best;
+    };
+    const center = cast(px, py);
+    if (center?.kind === "pipe") return { id: center.id, at: center.at };
+    for (const r of [5, 10]) {
+      for (let k = 0; k < 8; k++) {
+        const near = cast(px + Math.cos((k * Math.PI) / 4) * r, py + Math.sin((k * Math.PI) / 4) * r);
+        if (near?.kind === "pipe" && (this.xray || !center || near.d < center.d + 0.5)) return { id: near.id, at: near.at };
+      }
+    }
+    return center ? { id: center.id, at: center.at } : null;
+  }
+
   resize() {
     if (!this.renderer) return;
     const r = this.canvas.parentElement.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(r.width));
-    const h = Math.max(1, Math.floor(r.height));
+    const w = Math.max(1, Math.floor(r.width)), h = Math.max(1, Math.floor(r.height));
     this.renderer.setSize(w, h, false);
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.dirty = true;
   }
 
   #clear(group) {
     for (const o of [...group.children]) {
       group.remove(o);
-      o.traverse?.((c) => {
-        c.geometry?.dispose();
-        if (c.material) (Array.isArray(c.material) ? c.material : [c.material]).forEach((m) => m.dispose());
-      });
+      o.geometry?.dispose();
+      o.material?.map?.dispose();
+      o.material?.dispose();
     }
   }
 
-  /** 部品の形(buildScene の結果)を、3Dに置く。 */
+  /** 部品の形(buildScene の結果)を、3Dに置く。同じ色の形は、1つにまとめる(部品が多くても重くならないように)。 */
   setParts(shapes) {
     const T = this.T;
     this.#clear(this.partsGroup);
-    const mats = new Map();
-    const mat = (rgb) => {
-      const k = rgb.join(",");
-      if (!mats.has(k)) mats.set(k, new T.MeshStandardMaterial({ color: new T.Color(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255), side: T.DoubleSide, roughness: 0.8, metalness: 0.05 }));
-      return mats.get(k);
+    this.pickables = [];
+    this.tris = new Map(); // 部品 → 三角形の座標(選んだ部品を光らせるため)
+    const groups = new Map();
+    const groupOf = (s) => {
+      const rgb = partColor(s), kind = s.mat ?? s.kind;
+      const k = `${rgb.join(",")}|${kind}`;
+      if (!groups.has(k)) groups.set(k, { rgb, kind, pos: [], nor: [], starts: [], ids: [] });
+      const g = groups.get(k);
+      if (g.ids.at(-1) !== s.part) {
+        g.starts.push(g.pos.length / 9);
+        g.ids.push(s.part);
+      }
+      return g;
     };
-    // 面(壁)は、色ごとに1つの形にまとめる
-    const byColor = new Map();
+    const tri = (g, part, a, b, c, na, nb, nc) => {
+      g.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      g.nor.push(na[0], na[1], na[2], nb[0], nb[1], nb[2], nc[0], nc[1], nc[2]);
+      if (!this.tris.has(part)) this.tris.set(part, []);
+      this.tris.get(part).push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const unit = (a) => {
+      const n = Math.hypot(a[0], a[1], a[2]) || 1;
+      return [a[0] / n, a[1] / n, a[2] / n];
+    };
     for (const q of shapes.quads) {
-      const rgb = partColor(q.color, q.kind);
-      const k = rgb.join(",");
-      if (!byColor.has(k)) byColor.set(k, { rgb, pos: [] });
-      const [a, b, c, d] = q.c;
-      byColor.get(k).pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+      const g = groupOf(q), [a, b, c, d] = q.c;
+      const n = unit(cross(sub(b, a), sub(c, a)));
+      tri(g, q.part, a, b, c, n, n, n);
+      if (c !== d) tri(g, q.part, a, c, d, n, n, n);
     }
-    const edgePos = [];
-    for (const q of shapes.quads) {
-      for (let i = 0; i < 4; i++) edgePos.push(...q.c[i], ...q.c[(i + 1) % 4]);
+    // 管: 中心線に沿って、輪を並べてつなぐ
+    const tube = (s, pts, r, cap) => {
+      const g = groupOf(s);
+      let u = unit(sub(pts[1], pts[0]));
+      let side = unit(cross(u, Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+      const rings = pts.map((p, i) => {
+        const t = unit(sub(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(i - 1, 0)]));
+        // 前の輪の向きを、いまの向きに直角になるようにして引き継ぐ(ねじれないように)
+        const k = side[0] * t[0] + side[1] * t[1] + side[2] * t[2];
+        side = unit([side[0] - t[0] * k, side[1] - t[1] * k, side[2] - t[2] * k]);
+        const up = cross(t, side);
+        const ring = [];
+        for (let j = 0; j < TUBE_SIDES; j++) {
+          const a = (j / TUBE_SIDES) * 2 * Math.PI, c = Math.cos(a), n = Math.sin(a);
+          const nn = [side[0] * c + up[0] * n, side[1] * c + up[1] * n, side[2] * c + up[2] * n];
+          ring.push({ p: [p[0] + nn[0] * r, p[1] + nn[1] * r, p[2] + nn[2] * r], n: nn });
+        }
+        return { ring, p, t };
+      });
+      for (let i = 1; i < rings.length; i++) {
+        for (let j = 0; j < TUBE_SIDES; j++) {
+          const a = rings[i - 1].ring[j], b = rings[i - 1].ring[(j + 1) % TUBE_SIDES], c = rings[i].ring[(j + 1) % TUBE_SIDES], d = rings[i].ring[j];
+          tri(g, s.part, a.p, b.p, c.p, a.n, b.n, c.n);
+          tri(g, s.part, a.p, c.p, d.p, a.n, c.n, d.n);
+        }
+      }
+      if (cap) for (const [e, sign] of [[rings[0], -1], [rings.at(-1), 1]]) {
+        const n = [e.t[0] * sign, e.t[1] * sign, e.t[2] * sign];
+        for (let j = 0; j < TUBE_SIDES; j++) tri(g, s.part, e.p, e.ring[j].p, e.ring[(j + 1) % TUBE_SIDES].p, n, n, n);
+      }
+    };
+    for (const t of shapes.tubes ?? []) tube(t, t.pts, t.r, true);
+    for (const c of shapes.cyls) if (c.a.some((v, i) => v !== c.b[i])) tube(c, [c.a, c.b], c.r, true);
+    const ball = [];
+    for (let i = 0; i <= 8; i++) {
+      const row = [];
+      for (let j = 0; j <= 12; j++) {
+        const a = (i / 8) * Math.PI, b = (j / 12) * 2 * Math.PI;
+        row.push([Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)]);
+      }
+      ball.push(row);
     }
-    for (const { rgb, pos } of byColor.values()) {
-      const g = new T.BufferGeometry();
-      g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
-      g.computeVertexNormals();
-      this.partsGroup.add(new T.Mesh(g, mat(rgb)));
-    }
-    if (edgePos.length) {
-      const g = new T.BufferGeometry();
-      g.setAttribute("position", new T.Float32BufferAttribute(edgePos, 3));
-      this.partsGroup.add(new T.LineSegments(g, new T.LineBasicMaterial({ color: 0x3a4250 })));
-    }
-    // 円筒・球
-    const up = new T.Vector3(0, 1, 0);
-    const cylGeo = new T.CylinderGeometry(1, 1, 1, 16, 1, false);
-    const capless = new T.CylinderGeometry(1, 1, 1, 16, 1, true);
-    for (const c of shapes.cyls) {
-      const a = new T.Vector3(...c.a);
-      const b = new T.Vector3(...c.b);
-      const len = a.distanceTo(b);
-      if (len === 0) continue;
-      const m = new T.Mesh(c.cap ? cylGeo : capless, mat(partColor(c.color, c.kind)));
-      m.position.copy(a).add(b).multiplyScalar(0.5);
-      m.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
-      m.scale.set(c.r, len, c.r);
-      this.partsGroup.add(m);
-    }
-    const sphGeo = new T.SphereGeometry(1, 12, 8);
     for (const s of shapes.spheres) {
-      const m = new T.Mesh(sphGeo, mat(partColor(s.color, s.kind)));
-      m.position.set(...s.c);
-      m.scale.setScalar(s.r);
-      this.partsGroup.add(m);
+      const g = groupOf(s), at = (n) => [s.c[0] + n[0] * s.r, s.c[1] + n[1] * s.r, s.c[2] + n[2] * s.r];
+      for (let i = 0; i < 8; i++) for (let j = 0; j < 12; j++) {
+        const a = ball[i][j], b = ball[i][j + 1], c = ball[i + 1][j + 1], d = ball[i + 1][j];
+        if (i > 0) tri(g, s.part, at(a), at(b), at(c), a, b, c);
+        if (i < 7) tri(g, s.part, at(a), at(c), at(d), a, c, d);
+      }
     }
+    for (const g of groups.values()) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute("position", new T.Float32BufferAttribute(g.pos, 3));
+      geo.setAttribute("normal", new T.Float32BufferAttribute(g.nor, 3));
+      const clear = g.kind === "glass";
+      const mat = new T.MeshStandardMaterial({
+        color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
+        roughness: g.kind === "pipe" ? 0.45 : 0.9, metalness: 0, transparent: clear, opacity: clear ? 0.35 : 1, depthWrite: !clear,
+        polygonOffset: g.kind !== "pipe", polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
+      });
+      const mesh = new T.Mesh(geo, mat);
+      mesh.userData.kind = g.kind;
+      this.partsGroup.add(mesh);
+      const { starts, ids } = g;
+      this.pickables.push({
+        mesh, kind: g.kind,
+        idAt(face) {
+          let lo = 0, hi = starts.length - 1;
+          while (lo < hi) {
+            const m = (lo + hi + 1) >> 1;
+            if (starts[m] <= face) lo = m;
+            else hi = m - 1;
+          }
+          return ids[lo];
+        },
+      });
+    }
+    // 輪郭線
+    const edge = [];
+    for (const [a, b] of shapes.lines ?? []) edge.push(...a, ...b);
+    for (const q of shapes.quads) if (q.outline) for (let i = 0; i < 4; i++) edge.push(...q.c[i], ...q.c[(i + 1) % 4]);
+    if (edge.length) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute("position", new T.Float32BufferAttribute(edge, 3));
+      this.edges = new T.LineSegments(geo, new T.LineBasicMaterial({ color: 0x4a5260 }));
+      this.partsGroup.add(this.edges);
+    } else this.edges = null;
     this.#boundsFrom(shapes);
+    this.setXray(this.xray);
+    this.select(this.selected);
+  }
+
+  /** 壁を透かして、中の配管を見えるようにする。 */
+  setXray(on) {
+    this.xray = on;
+    for (const m of this.partsGroup?.children ?? []) {
+      if (m === this.edges) {
+        m.material.transparent = on;
+        m.material.opacity = on ? 0.35 : 1;
+      } else if (m.userData.kind === "wall" || m.userData.kind === "door") {
+        m.material.transparent = on;
+        m.material.opacity = on ? 0.16 : 1;
+        m.material.depthWrite = !on;
+      } else if (m.userData.kind === "glass") m.material.opacity = on ? 0.12 : 0.35;
+      m.material.needsUpdate = true;
+    }
+    this.dirty = true;
+  }
+
+  /** 部品を選んだ印(だいだい色)をつける。 */
+  select(id) {
+    this.selected = id;
+    if (!this.T) return;
+    this.#clear(this.markGroup);
+    this.dirty = true;
+    const pos = id ? this.tris?.get(id) : null;
+    if (!pos) return;
+    const T = this.T, geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    this.markGroup.add(new T.Mesh(geo, new T.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.6, side: T.DoubleSide, depthTest: false })));
   }
 
   #boundsFrom(shapes) {
@@ -142,33 +301,31 @@ export class View3D {
     };
     for (const q of shapes.quads) q.c.forEach(add);
     for (const c of shapes.cyls) { add(c.a); add(c.b); }
+    for (const t of shapes.tubes ?? []) t.pts.forEach(add);
     for (const s of shapes.spheres) add(s.c);
     this.bounds = x0 === Infinity ? null : { x0, y0, z0, x1, y1, z1 };
   }
 
-  /**
-   * 平面図を、床(高さ0)に敷く。entities: 編集後の図形、scale: 縮尺の分母、hidden: 非表示のレイヤ名の集合。
-   * 部品が1つもないときは、この範囲を表示の中心にする。
-   */
+  /** 平面図を、床(高さ0)に敷く。entities: 編集後の図形、scale: 縮尺の分母、hidden: 非表示のレイヤ名の集合。 */
   setPlan(entities, { scale, hidden, visible }) {
     const T = this.T;
-    if (this.planLines) {
-      this.scene.remove(this.planLines);
-      this.planLines.geometry.dispose();
-      this.planLines.material.dispose();
-      this.planLines = null;
-    }
+    this.#clear(this.planGroup);
+    this.dirty = true;
     if (!visible) return;
     const s = scale / 1000;
-    const pos = [];
-    const col = [];
-    const push = (x1, y1, x2, y2, rgb) => {
-      pos.push(x1 * s, 0, -y1 * s, x2 * s, 0, -y2 * s);
-      col.push(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, rgb[0] / 255, rgb[1] / 255, rgb[2] / 255);
+    const pos = [], col = [], texts = [];
+    const tints = new Map();
+    const tint = (aci) => {
+      if (!tints.has(aci)) tints.set(aci, aciToRgb(aci, false).map((v) => (v * 0.6 + 255 * 0.4) / 255)); // 薄くして、部品を目立たせる
+      return tints.get(aci);
     };
-    let x0 = Infinity, x1b = -Infinity, y0 = Infinity, y1b = -Infinity;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const e of entities) {
       if (!e || hidden.has(e.layer)) continue;
+      if (e.type === "TEXT") {
+        if (e.content && e.height > 0) texts.push(e);
+        continue;
+      }
       let segs = null;
       if (e.type === "LINE" || e.type === "ARC") segs = segmentsOf(e);
       else if (e.type === "CIRCLE") {
@@ -179,48 +336,140 @@ export class View3D {
         }
       }
       if (!segs) continue;
-      const rgb = aciToRgb(e.color, false).map((v) => Math.round(v * 0.6 + 255 * 0.4)); // 薄くして、部品を目立たせる
-      for (const sg of segs) {
-        push(sg[0], sg[1], sg[2], sg[3], rgb);
-        x0 = Math.min(x0, sg[0]); x1b = Math.max(x1b, sg[0]); y0 = Math.min(y0, sg[1]); y1b = Math.max(y1b, sg[1]);
+      const c = tint(e.color);
+      for (const g of segs) {
+        pos.push(g[0] * s, 0, -g[1] * s, g[2] * s, 0, -g[3] * s);
+        col.push(c[0], c[1], c[2], c[0], c[1], c[2]);
+        x0 = Math.min(x0, g[0], g[2]); x1 = Math.max(x1, g[0], g[2]); y0 = Math.min(y0, g[1], g[3]); y1 = Math.max(y1, g[1], g[3]);
       }
     }
     if (pos.length === 0) return;
-    const g = new T.BufferGeometry();
-    g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
-    g.setAttribute("color", new T.Float32BufferAttribute(col, 3));
-    this.planLines = new T.LineSegments(g, new T.LineBasicMaterial({ vertexColors: true }));
-    this.scene.add(this.planLines);
-    this.planBounds = { x0: x0 * s, x1: x1b * s, z0: -y1b * s, z1: -y0 * s };
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+    this.planGroup.add(new T.LineSegments(geo, new T.LineBasicMaterial({ vertexColors: true })));
+    this.planBounds = { x0: x0 * s, x1: x1 * s, z0: -y1 * s, z1: -y0 * s };
+    this.#planTexts(texts, s, { x0, x1, y0, y1 });
   }
 
-  /** 視点を決める: iso(斜め)/top(真上)/front(正面)。表示物(なければ平面図)の中心を見る。 */
-  setView(kind) {
-    const b = this.bounds ?? (this.planBounds ? { x0: this.planBounds.x0, x1: this.planBounds.x1, z0: this.planBounds.z0, z1: this.planBounds.z1, y0: 0, y1: 0 } : { x0: -5, x1: 5, z0: -5, z1: 5, y0: 0, y1: 3 });
-    const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, cz = (b.z0 + b.z1) / 2;
-    const size = Math.max(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, 2);
-    const d = size * 1.6;
-    this.controls.target.set(cx, cy, cz);
-    const T = this.T;
-    const pos = kind === "top" ? new T.Vector3(cx, cy + d * 1.4, cz + 0.001) : kind === "front" ? new T.Vector3(cx, cy, cz + d * 1.4) : new T.Vector3(cx + d * 0.9, cy + d * 0.8, cz + d * 0.9);
-    this.camera.position.copy(pos);
-    this.camera.near = Math.max(0.02, size / 500);
-    this.camera.far = size * 60;
+  /** 部屋名などの文字を、1枚の絵にして床に敷く。部品があるときは、そのまわりだけ(細かく見えるように)。 */
+  #planTexts(texts, s, area) {
+    if (texts.length === 0) return;
+    const T = this.T, b = this.bounds;
+    let { x0, x1, y0, y1 } = area;
+    if (b) {
+      x0 = Math.max(x0, b.x0 / s - 20); x1 = Math.min(x1, b.x1 / s + 20);
+      y0 = Math.max(y0, -b.z1 / s - 20); y1 = Math.min(y1, -b.z0 / s + 20);
+    }
+    const w = x1 - x0, h = y1 - y0;
+    if (!(w > 0 && h > 0)) return;
+    const k = Math.min(MAX_TEXTURE / w, MAX_TEXTURE / h, 24);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(w * k);
+    canvas.height = Math.ceil(h * k);
+    const c = canvas.getContext("2d");
+    c.fillStyle = "#59616e";
+    c.textBaseline = "alphabetic";
+    let n = 0;
+    for (const e of texts) {
+      if (e.x < x0 - 30 || e.x > x1 || e.y < y0 - 30 || e.y > y1) continue;
+      const px = e.height * k;
+      if (px < 5) continue;
+      c.save();
+      c.translate((e.x - x0) * k, (y1 - e.y) * k);
+      c.rotate((-(e.rotation ?? 0) * Math.PI) / 180);
+      c.font = `${px}px "BIZ UDPGothic", "Noto Sans JP", sans-serif`;
+      const full = Math.hypot((e.end_x ?? e.x) - e.x, (e.end_y ?? e.y) - e.y) * k, m = c.measureText(e.content).width;
+      if (full > 0 && m > 0) c.scale(full / m, 1);
+      c.fillText(e.content, 0, 0);
+      c.restore();
+      n += 1;
+    }
+    if (n === 0) return;
+    const tex = new T.CanvasTexture(canvas);
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    tex.colorSpace = T.SRGBColorSpace;
+    const mesh = new T.Mesh(new T.PlaneGeometry(w * s, h * s), new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: T.DoubleSide }));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(((x0 + x1) / 2) * s, 0.004, (-(y0 + y1) / 2) * s);
+    this.planGroup.add(mesh);
+  }
+
+  /** いま見るものを囲む箱。 */
+  #box() {
+    if (this.bounds) return this.bounds;
+    const p = this.planBounds;
+    return p ? { ...p, y0: 0, y1: 0 } : { x0: -5, x1: 5, z0: -5, z1: 5, y0: 0, y1: 3 };
+  }
+
+  #setClip(dist) {
+    const b = this.#box();
+    const size = Math.hypot(b.x1 - b.x0, b.z1 - b.z0, 10);
+    this.camera.near = Math.max(0.05, Math.min(1, dist / 200));
+    this.camera.far = Math.max(size, dist) * 8;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** 幅 w・奥行 d(m)が画面に収まる、カメラまでの距離。 */
+  #fitDistance(w, d) {
+    const t = Math.tan((this.camera.fov * Math.PI) / 360);
+    return Math.max(w / this.camera.aspect, d) / (2 * t);
+  }
+
+  /** カメラを置く。center: 見る点、theta: 上からの傾き(0=真上)、phi: 横の向き。 */
+  #place(center, dist, theta, phi) {
+    const s = Math.sin(theta), T = this.T;
+    this.controls.target.set(...center);
+    this.camera.position.set(center[0] + dist * s * Math.sin(phi), center[1] + dist * Math.cos(theta), center[2] + dist * s * Math.cos(phi));
+    this.camera.up.copy(new T.Vector3(0, 1, 0));
+    this.#setClip(dist);
     this.controls.update();
+    this.dirty = true;
+  }
+
+  /** 視点を決める: iso(斜め)/top(真上)/front(正面)。部品(なければ平面図)の全体を見る。 */
+  setView(kind) {
+    const b = this.#box();
+    const c = [(b.x0 + b.x1) / 2, kind === "front" ? (b.y0 + b.y1) / 2 : 0, (b.z0 + b.z1) / 2];
+    const w = Math.max(b.x1 - b.x0, 2), d = Math.max(b.z1 - b.z0, 2);
+    this.anim = null;
+    if (kind === "top") this.#place(c, this.#fitDistance(w, d) * 1.08, 0.0001, 0);
+    else if (kind === "front") this.#place(c, this.#fitDistance(w, Math.max(b.y1 - b.y0, 2)) * 1.1 + d / 2, Math.PI / 2 - 0.02, 0);
+    else this.#place(c, this.#fitDistance(w * 1.02, d * 0.8) * 1.05, 0.9, 0.5);
+  }
+
+  /** 平面図の画面と同じ場所(中心と、見えている幅[m])を、真上から見る。tilt なら、そこから斜めへ、なめらかに傾ける。 */
+  lookFromPlan({ x, z, width }, { tilt = true } = {}) {
+    const dist = width / this.camera.aspect / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.#place([x, 0, z], dist, 0.0001, 0);
+    this.anim = tilt ? { t0: performance.now(), center: [x, 0, z], dist } : null;
+  }
+
+  /** いま見ている場所(中心と、見えている幅[m])。2Dに戻るとき、同じ場所を映すため。 */
+  planView() {
+    const t = this.controls.target, dist = this.camera.position.distanceTo(t);
+    return { x: t.x, z: t.z, width: dist * 2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect };
   }
 
   start() {
     cancelAnimationFrame(this.raf);
-    const loop = () => {
+    this.dirty = true;
+    const loop = (now) => {
       this.raf = requestAnimationFrame(loop);
-      this.controls.update();
+      if (this.anim) {
+        const a = this.anim, k = Math.min(1, (now - a.t0) / 550), e = k < 0 ? 0 : 1 - (1 - k) ** 3;
+        this.#place(a.center, a.dist, Math.max(0.0001, 0.88 * e), 0.42 * e);
+        if (k >= 1) this.anim = null;
+      } else this.controls.update();
+      if (!this.dirty) return; // 動きがないときは、描かない(電池のため)
+      this.dirty = false;
       this.renderer.render(this.scene, this.camera);
     };
-    loop();
+    this.raf = requestAnimationFrame(loop);
   }
 
   stop() {
     cancelAnimationFrame(this.raf);
+    this.anim = null;
   }
 }

@@ -1,0 +1,569 @@
+// 3Dの画面まわり: 2D・3D・並べるの切り替え、壁と配管の自動・タップでの3D化、3Dでの選択と手直し、2Dの上に部品を重ねる表示。
+import { buildScene, describePart, WALL_DEFAULTS } from "./parts3d.js";
+import { View3D } from "./view3d.js";
+import { recognizeWalls } from "./wall-recognize.js";
+import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, odOf, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
+import { pickEntity } from "./edits.js";
+import { aciToCss } from "./aci.js";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+};
+const SIZES = Object.keys(PIPE_OD).map(Number).filter((a) => a !== 30 && a !== 10);
+
+/**
+ * deps: viewer, parts(PartStore), getEdits(), getModel(), getScale(), prefs, flash(案内), wallParams(), setMode(mode), getMode(), undo()(直前の操作を取り消す)
+ */
+export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, flash, wallParams, setMode, getMode, undo }) {
+  const v3 = {
+    root: $("v3d"), canvas: $("v3d-canvas"), info: $("v3d-info"), plan: $("v3d-plan"), xray: $("v3d-xray"), list: $("v3d-list"), parts: $("v3d-parts"),
+    listBtn: $("v3d-list-btn"), empty: $("v3d-empty"), edit: $("v3d-edit"), work: document.querySelector(".work"),
+  };
+  let view = "2d"; // 2d / 3d / split
+  let view3d = null;
+  let selected = null; // 3Dで選んでいる部品の番号
+  let slopePick = false; // 勾配の、下流の点を待っている
+  let stale = true; // 部品や図面が変わって、3Dを作り直す必要がある
+
+  const isVisible = (e) => !viewer.hiddenLayers.has(e.layer);
+  const names = () => {
+    const m = new Map();
+    for (const g of getModel()?.groups ?? []) for (const l of g.layers) if (l.key !== null) m.set(l.key, l.name || l.key);
+    return m;
+  };
+  const num = (input, fallback) => (input.value !== "" && Number.isFinite(Number(input.value)) ? Number(input.value) : fallback);
+  const openDialog = (dlg) =>
+    new Promise((resolve) => {
+      dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok"), { once: true });
+      dlg.returnValue = "cancel";
+      dlg.showModal();
+    });
+
+  /** 時間のかかる処理の間、「読み取っています…」を出す。 */
+  async function busy(text, fn) {
+    const b = $("busy"), was = b.textContent;
+    b.textContent = text;
+    b.hidden = false;
+    await new Promise((r) => setTimeout(r, 40)); // 表示を更新させる
+    try {
+      return fn();
+    } finally {
+      b.hidden = true;
+      b.textContent = was;
+    }
+  }
+
+  function screenBounds() {
+    const a = viewer.toWorld(0, 0), b = viewer.toWorld(viewer.canvas.clientWidth, viewer.canvas.clientHeight);
+    return { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) };
+  }
+
+  // 図面全体の読み取り結果は、図面・レイヤの表示・縮尺が変わるまで、使い回す
+  let cache = { key: "", walls: null, pipes: null };
+  let version = 0;
+  const cacheOf = () => {
+    const key = [version, getScale(), [...viewer.hiddenLayers].sort().join("|")].join("#");
+    if (cache.key !== key) cache = { key, walls: null, pipes: null };
+    return cache;
+  };
+  const wallsOfAll = () => (cacheOf().walls ??= recognizeWalls(getEdits().entities, { scale: getScale(), isVisible, names: names() }));
+
+  /** 建物の範囲(読み取った壁を囲む四角に、3mの余裕)。壁が少なければ null。凡例などの配管を除くため。 */
+  function building() {
+    const w = wallsOfAll().walls;
+    if (w.length < 8) return null;
+    const m = 3000 / getScale(), xs = w.flatMap((q) => [q.x1, q.x2]), ys = w.flatMap((q) => [q.y1, q.y2]);
+    return { x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, y0: Math.min(...ys) - m, y1: Math.max(...ys) + m };
+  }
+  const pipesOfAll = () => {
+    const c = cacheOf();
+    if (c.pipes) return c.pipes;
+    const r = recognizePipes(getEdits().entities, { scale: getScale(), isVisible, names: names() });
+    const b = building();
+    if (b) r.nets = r.nets.filter((n) => n.nodes.some(([x, y]) => x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1));
+    return (c.pipes = r);
+  };
+
+  // ---- 壁 ----
+  const wallHeights = () => ({ z0: wallParams().z0, h: wallParams().height, doorTop: Number(prefs.get("wa.door", String(WALL_DEFAULTS.doorTop))), sill: Number(prefs.get("wa.sill", String(WALL_DEFAULTS.sill))), windowTop: Number(prefs.get("wa.win", String(WALL_DEFAULTS.windowTop))) });
+  const wallPart = (w, hgt) => ({ kind: "wall", ids: [], seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, ...hgt, color: 7, label: "", auto: true });
+  const pillarPart = (c, hgt) => ({ kind: "wall", ids: [], poly: c.poly.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), z0: hgt.z0, h: hgt.h, color: 7, label: "柱", auto: true });
+
+  async function autoWalls() {
+    if (!getEdits()) return;
+    const all = await busy("壁を読み取っています…", wallsOfAll);
+    const wa = { dlg: $("wa"), layers: $("wa-layers"), h: $("wa-h"), z: $("wa-z"), door: $("wa-door"), sill: $("wa-sill"), win: $("wa-win"), open: $("wa-open"), col: $("wa-col"), msg: $("wa-msg"), more: $("wa-more") };
+    const hgt = wallHeights();
+    wa.h.value = hgt.h;
+    wa.z.value = hgt.z0;
+    wa.door.value = hgt.doorTop;
+    wa.sill.value = hgt.sill;
+    wa.win.value = hgt.windowTop;
+    const doors = all.walls.reduce((n, w) => n + w.openings.filter((o) => o.type === "door" || o.type === "open").length, 0);
+    const wins = all.walls.reduce((n, w) => n + w.openings.filter((o) => o.type === "window").length, 0);
+    wa.msg.textContent = all.walls.length
+      ? `壁 ${all.walls.length}・扉などの開口 ${doors}・窓 ${wins}・柱 ${all.columns.length} が見つかりました。`
+      : "壁が見つかりませんでした。下の「壁のレイヤ」で、壁が描かれているレイヤに印を付けてください。";
+    wa.more.open = all.walls.length === 0;
+    const chosen = new Set(all.layers);
+    const rows = all.scores.filter((s) => chosen.has(s.layer) || (s.long > 4000 && s.paired > 0.25)).sort((p, q) => chosen.has(q.layer) - chosen.has(p.layer) || q.long - p.long).slice(0, 30);
+    wa.layers.replaceChildren(...rows.map((s) => {
+      const box = el("input", { type: "checkbox", checked: chosen.has(s.layer) });
+      box.dataset.layer = s.layer;
+      return el("label", { className: "opt" }, box, el("span", { className: "grow", textContent: s.name }), el("span", { className: "lcount", textContent: `${Math.round(s.long / 1000)}m` }));
+    }));
+    if (!(await openDialog(wa.dlg))) return;
+    const picked = [...wa.layers.querySelectorAll("input:checked")].map((b) => b.dataset.layer);
+    const h = num(wa.h, 2700);
+    if (!(h > 0)) return flash("壁の高さは、0より大きい数にしてください");
+    $("w-h").value = h;
+    $("w-h").dispatchEvent(new Event("change"));
+    $("w-z").value = num(wa.z, 0);
+    $("w-z").dispatchEvent(new Event("change"));
+    prefs.set("wa.door", String(num(wa.door, WALL_DEFAULTS.doorTop)));
+    prefs.set("wa.sill", String(num(wa.sill, WALL_DEFAULTS.sill)));
+    prefs.set("wa.win", String(num(wa.win, WALL_DEFAULTS.windowTop)));
+    const near = wa.dlg.querySelector("input[name=wa-area]:checked").value === "screen";
+    const same = picked.length === chosen.size && picked.every((k) => chosen.has(k));
+    let r = same ? all : await busy("壁を読み取っています…", () => recognizeWalls(getEdits().entities, { scale: getScale(), isVisible, names: names(), layers: picked }));
+    let walls = r.walls, cols = wa.col.checked ? r.columns : [];
+    if (near) {
+      const b = screenBounds();
+      const hit = (xs, ys) => Math.max(...xs) >= b.x0 && Math.min(...xs) <= b.x1 && Math.max(...ys) >= b.y0 && Math.min(...ys) <= b.y1;
+      walls = walls.filter((w) => hit([w.x1, w.x2], [w.y1, w.y2]));
+      cols = cols.filter((c) => hit(c.poly.map((p) => p[0]), c.poly.map((p) => p[1])));
+    }
+    if (!walls.length && !cols.length) return flash("壁が見つかりませんでした。壁のレイヤを選び直すか、「なぞる」で描いてください");
+    const heights = wallHeights();
+    const made = [...walls.map((w) => wallPart(wa.open.checked ? w : { ...w, openings: [] }, heights)), ...cols.map((c) => pillarPart(c, heights))];
+    // 前に自動で作った壁・柱は、置き換える(なぞった壁や、手で作った部品は残す)
+    parts.addMany(made, { replace: (p) => p.auto && p.kind === "wall" });
+    await setView("3d");
+  }
+
+  /** 点(用紙mm)に、いちばん近い壁。 */
+  function nearestWall(list, x, y, tol) {
+    let best = null;
+    for (const w of list) {
+      const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+      if (!L) continue;
+      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+      const s = (x - w.x1) * ux + (y - w.y1) * uy, d = Math.abs(-(x - w.x1) * uy + (y - w.y1) * ux) - w.thick / getScale() / 2;
+      const off = Math.max(0, d, -s, s - L);
+      if (off <= tol && (!best || off < best.off)) best = { w, off };
+    }
+    return best?.w ?? null;
+  }
+  const inPoly = (poly, x, y) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) if (poly[i][1] > y !== poly[j][1] > y && x < ((poly[j][0] - poly[i][0]) * (y - poly[i][1])) / (poly[j][1] - poly[i][1]) + poly[i][0]) c = !c;
+    return c;
+  };
+
+  /** 2Dで、壁をタップ: 壁を1枚起こす。もう起こしてある壁なら、外す。 */
+  async function tapWall({ x, y }, tol) {
+    const segs = parts.list.filter((p) => p.seg).map((p) => ({ p, x1: p.seg[0], y1: p.seg[1], x2: p.seg[2], y2: p.seg[3], thick: p.thick }));
+    const pillar = parts.list.find((p) => p.poly && inPoly(p.poly, x, y));
+    const had = pillar ?? nearestWall(segs, x, y, 0)?.p;
+    if (had) {
+      parts.remove(had.id);
+      return;
+    }
+    const all = cacheOf().walls ?? (await busy("壁を読み取っています…", wallsOfAll));
+    const hgt = wallHeights();
+    const col = all.columns.find((c) => inPoly(c.poly, x, y));
+    if (col) return void parts.add(pillarPart(col, hgt));
+    let w = nearestWall(all.walls, x, y, tol);
+    if (!w) {
+      // 自動で選んだレイヤに、その壁がない: タップした線のレイヤも加えて、まわりだけを読み直す
+      const E = getEdits().entities, i = pickEntity(E, x, y, tol * 1.5, (e) => e.type === "LINE" && isVisible(e));
+      if (i >= 0) {
+        const m = 9000 / getScale();
+        const r = recognizeWalls(E, { scale: getScale(), isVisible, names: names(), layers: [...new Set([...all.layers, E[i].layer])], bounds: { x0: x - m, x1: x + m, y0: y - m, y1: y + m }, minNetwork: 300 });
+        w = nearestWall(r.walls, x, y, tol);
+      }
+    }
+    if (!w) return flash("ここには、壁の2本線が見つかりません。壁の線の上をタップするか、「なぞる」で描いてください");
+    parts.add(wallPart(w, hgt));
+  }
+
+  // ---- 配管 ----
+  const pipePrefs = (sys, under) => {
+    const base = { z: under ? sys.zu : sys.z, a: sys.a };
+    try {
+      return { ...base, ...JSON.parse(prefs.get(`pa.${sys.key}.${under ? "u" : "c"}`, "null")) };
+    } catch {
+      return base;
+    }
+  };
+  const pipePart = (net, { z, risersTo }) => ({
+    kind: "pipe", ids: [], nodes: net.nodes, edges: net.edges, risers: net.risers, z0: z, risersTo, dia: odOf(net.edges[0][2]),
+    color: net.color, sys: net.system.key, label: net.system.name, sized: net.known, auto: true,
+  });
+
+  async function autoPipes() {
+    if (!getEdits()) return;
+    const E = getEdits().entities;
+    const all = await busy("配管を読み取っています…", pipesOfAll);
+    const pa = { dlg: $("pa"), rows: $("pa-rows"), msg: $("pa-msg"), under: $("pa-under"), top: $("pa-top"), ok: $("pa-ok") };
+    const bySys = new Map();
+    for (const n of all.nets) {
+      const o = bySys.get(n.system.key) ?? { system: n.system, nets: [], len: 0, color: n.color };
+      o.nets.push(n);
+      o.len += n.len;
+      bySys.set(n.system.key, o);
+    }
+    const list = [...bySys.values()].sort((p, q) => q.len - p.len);
+    pa.msg.textContent = list.length
+      ? `配管 ${Math.round(list.reduce((n, o) => n + o.len, 0) / 1000)}m が見つかりました(口径の文字 ${all.sized}か所を読み取り)。`
+      : "配管のレイヤ(給水・排水など)が見つかりません。レイヤが非表示なら「レイヤ一覧」で表示してください。「タップ」なら、線を1本ずつ配管にできます。";
+    pa.ok.disabled = list.length === 0;
+    pa.under.checked = isUnderFloor(E);
+    pa.top.value = prefs.get("pa.top", "100");
+    const fill = () => {
+      pa.rows.replaceChildren(...list.map((o) => {
+        const d = pipePrefs(o.system, pa.under.checked);
+        const on = el("input", { type: "checkbox", checked: true }), z = el("input", { type: "number", step: "any", value: d.z, inputMode: "decimal", ariaLabel: `${o.system.name}の高さ(mm)` });
+        const chip = el("i", { className: "chip" });
+        chip.style.background = aciToCss(o.color, false);
+        const row = el("label", { className: "opt pa-row" }, on, chip, el("span", { className: "grow", textContent: o.system.name }), el("span", { className: "lcount", textContent: `${Math.round(o.len / 1000)}m` }), z, "mm");
+        Object.assign(row, { sys: o, on, z });
+        return row;
+      }));
+    };
+    fill();
+    pa.under.onchange = fill;
+    if (!(await openDialog(pa.dlg))) return;
+    const near = pa.dlg.querySelector("input[name=pa-area]:checked").value === "screen", b = screenBounds();
+    const risersTo = num(pa.top, 100);
+    prefs.set("pa.top", String(risersTo));
+    const made = [], used = new Set();
+    for (const row of pa.rows.children) {
+      if (!row.on.checked) continue;
+      const z = num(row.z, pipePrefs(row.sys.system, pa.under.checked).z);
+      prefs.set(`pa.${row.sys.system.key}.${pa.under.checked ? "u" : "c"}`, JSON.stringify({ z }));
+      used.add(row.sys.system.key);
+      for (const n of row.sys.nets) if (!near || n.nodes.some(([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) made.push(pipePart(n, { z, risersTo }));
+    }
+    if (!made.length) return flash("3Dにする配管がありません(見えている範囲に配管がないか、印が付いていません)");
+    parts.addMany(made, { replace: (p) => p.auto && p.kind === "pipe" && used.has(p.sys) });
+    if (!v3.xray.checked) {
+      v3.xray.checked = true; // 壁の向こうの配管が見えるように
+      view3d?.setXray(true);
+    }
+    await setView("3d");
+  }
+
+  /** 2Dで、配管の線をタップ: つながった管をまとめて起こす。もう起こしてあれば、外す。 */
+  async function tapPipe({ x, y }, tol) {
+    const dist = (p) => Math.min(...p.edges.map(([a, b]) => {
+      const [x1, y1] = p.nodes[a], [x2, y2] = p.nodes[b], L2 = (x2 - x1) ** 2 + (y2 - y1) ** 2 || 1;
+      const t = Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L2));
+      return Math.hypot(x1 + (x2 - x1) * t - x, y1 + (y2 - y1) * t - y);
+    }));
+    const E = getEdits().entities;
+    const all = cacheOf().pipes ?? (await busy("配管を読み取っています…", pipesOfAll));
+    const had = parts.list.filter((p) => p.nodes).map((p) => ({ p, d: dist(p) })).filter((q) => q.d <= tol).sort((p, q) => p.d - q.d)[0];
+    let net = all.nets.map((n) => ({ n, d: dist(n) })).filter((q) => q.d <= tol).sort((p, q) => p.d - q.d)[0];
+    if (had && (!net || had.d <= net.d + 0.01)) {
+      parts.remove(had.p.id);
+      return;
+    }
+    if (!net) {
+      // レイヤ名から系統が分からない線: タップした線のレイヤを、配管として読む
+      const i = pickEntity(E, x, y, tol, (e) => (e.type === "LINE" || e.type === "ARC") && isVisible(e));
+      if (i >= 0) {
+        const name = names().get(E[i].layer) ?? "";
+        const system = systemOf(name) ?? { key: "other", name: name || "配管", a: 25, z: 2700, zu: -300 };
+        const r = recognizePipes(E, { scale: getScale(), isVisible, names: names(), picks: [{ layer: E[i].layer, system }], near: { x, y, tol }, minNet: 200 });
+        if (r.nets[0]) net = { n: r.nets[0] };
+      }
+    }
+    if (!net) return flash("ここには、配管の線が見つかりません。配管の線の上をタップしてください");
+    const under = isUnderFloor(E), z = $("p-z").value === "" ? pipePrefs(net.n.system, under).z : num($("p-z"), 2700);
+    parts.add(pipePart(net.n, { z, risersTo: Number(prefs.get("pa.top", "100")) }));
+  }
+
+  // ---- 2D・3D の切り替え ----
+  const planCenter = () => {
+    const w = viewer.canvas.clientWidth, h = viewer.canvas.clientHeight, c = viewer.toWorld(w / 2, h / 2), s = getScale() / 1000;
+    return { x: c.x * s, z: -c.y * s, width: (w / viewer.view.s) * s };
+  };
+
+  function refresh() {
+    stale = true;
+    viewer.redraw();
+    if (view === "2d" || !view3d?.renderer) return;
+    rebuild();
+  }
+
+  function rebuild() {
+    stale = false;
+    const scale = getScale(), E = getEdits().entities;
+    if (selected && !parts.list.some((p) => p.id === selected)) selected = null;
+    view3d.setParts(buildScene(parts.list.filter((p) => !p.off), E, { scale }));
+    view3d.setPlan(E, { scale, hidden: viewer.hiddenLayers, visible: v3.plan.checked });
+    view3d.select(selected);
+    v3.empty.hidden = parts.list.length > 0;
+    renderList();
+    renderEdit();
+  }
+
+  let switching = 0;
+  async function setView(next) {
+    if (!getEdits() && next !== "2d") return;
+    const me = ++switching;
+    const prev = view, from = prev === "2d" ? planCenter() : null;
+    view = next;
+    v3.work.dataset.view = next;
+    document.body.dataset.view = next;
+    for (const b of document.querySelectorAll("[data-view-btn]")) b.setAttribute("aria-pressed", String(b.dataset.viewBtn === next));
+    if (next === "2d") {
+      v3.root.hidden = true;
+      if (prev !== "2d" && view3d?.renderer) {
+        // 3Dで見ていた場所を、2Dに映す
+        const p = view3d.planView(), s = getScale() / 1000;
+        view3d.stop();
+        requestAnimationFrame(() => {
+          const w = viewer.canvas.clientWidth, h = viewer.canvas.clientHeight;
+          const k = Math.min(Math.max((w * s) / p.width, viewer.fitScale * 0.5), viewer.fitScale * 60);
+          viewer.view = { s: k, tx: w / 2 - (p.x / s) * k, ty: h / 2 + (-p.z / s) * k };
+          viewer.redraw();
+        });
+      }
+      return;
+    }
+    v3.root.hidden = false;
+    v3.info.textContent = "3Dを準備しています…";
+    try {
+      view3d ??= new View3D(v3.canvas);
+      view3d.onPick = onPick;
+      await view3d.init();
+      if (me !== switching) return;
+      view3d.xray = v3.xray.checked;
+      view3d.resize();
+      if (stale || !view3d.pickables.length) rebuild();
+      showInfo();
+      if (prev === "2d") {
+        // 2Dで見ていた場所を、真上から見た所から、斜めへ傾ける。図面の外まで見えているときは、部品の全体に合わせる
+        const b = view3d.bounds;
+        const off = b && (from.x < b.x0 - 5 || from.x > b.x1 + 5 || from.z < b.z0 - 5 || from.z > b.z1 + 5);
+        if (off || (b && from.width > (b.x1 - b.x0) * 1.6)) view3d.setView("iso");
+        else view3d.lookFromPlan(from);
+      }
+      view3d.start();
+    } catch (err) {
+      v3.info.textContent = `3Dを表示できませんでした: ${err?.message ?? err}`;
+    }
+  }
+
+  function showInfo() {
+    v3.info.textContent = parts.list.length === 0 ? "" : "指1本で回す・2本で拡大。タップで選んで、高さなどを直す";
+  }
+
+  // ---- 3Dでの選択と手直し ----
+  function onPick(hit) {
+    if (slopePick && selected) {
+      const p = parts.list.find((q) => q.id === selected);
+      slopePick = false;
+      if (hit?.id === selected && p?.nodes) {
+        const s = getScale() / 1000, ratio = Math.max(10, num($("ve-slope") ?? { value: "" }, 100));
+        parts.update((q) => q.id === p.id, { dz: slopeHeights(p, getScale(), { x: hit.at.x / s, y: -hit.at.z / s }, ratio), slope: ratio });
+        return;
+      }
+      renderEdit();
+      return;
+    }
+    selected = hit?.id ?? null;
+    view3d.select(selected);
+    renderEdit();
+  }
+
+  const field = (label, value, onChange, unit = "mm") => {
+    const input = el("input", { type: "number", step: "any", value, inputMode: "decimal", ariaLabel: label });
+    input.addEventListener("change", () => {
+      const v = Number(input.value);
+      if (input.value !== "" && Number.isFinite(v)) onChange(v, input);
+    });
+    return el("label", {}, label, input, unit);
+  };
+  const button = (text, fn) => {
+    const b = el("button", { type: "button", className: "btn small", textContent: text });
+    b.addEventListener("click", fn);
+    return b;
+  };
+
+  function renderEdit() {
+    const p = parts.list.find((q) => q.id === selected);
+    v3.edit.hidden = !p;
+    if (!p) return;
+    const me = (q) => q.id === p.id;
+    const set = (patch) => parts.update(me, patch);
+    const rows = [el("strong", { textContent: p.label || (p.kind === "pipe" ? "配管" : "壁") })];
+    if (p.kind === "wall") {
+      rows.push(field("高さ", p.h ?? 2700, (v) => v > 0 && set({ h: v })), field("下端", p.z0, (v) => set({ z0: v })));
+      if (p.thick > 0) rows.push(field("厚み", Math.round(p.thick), (v) => v > 0 && set({ thick: v })));
+      if (p.openings?.some((o) => o.type === "door" || o.type === "open")) rows.push(field("扉の高さ", p.doorTop ?? WALL_DEFAULTS.doorTop, (v) => v > 0 && set({ doorTop: v })));
+      if (p.openings?.some((o) => o.type === "window")) rows.push(field("窓の下", p.sill ?? WALL_DEFAULTS.sill, (v) => set({ sill: v })), field("窓の上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => set({ windowTop: v })));
+      if (p.openings?.some((o) => o.type !== "gap")) rows.push(button("開口をふさぐ", () => set({ openings: [] })));
+      if (p.seg || p.poly) rows.push(button("この高さを全部の壁に", () => parts.update((q) => q.kind === "wall" && (q.seg || q.poly), { h: p.h, z0: p.z0, ...(p.seg ? { doorTop: p.doorTop, sill: p.sill, windowTop: p.windowTop } : {}) })));
+    } else {
+      rows.push(field("中心の高さ", p.z0, (v) => set({ z0: v })));
+      if (p.nodes) {
+        const now = [...new Set(p.edges.map((e) => e[2]))];
+        const sel = el("select", { ariaLabel: "口径" });
+        if (now.length > 1) sel.append(el("option", { value: "", textContent: `${[...now].sort((a, b) => a - b).join("・")}A` }));
+        for (const a of SIZES) sel.append(el("option", { value: String(a), textContent: `${a}A` }));
+        sel.value = now.length > 1 ? "" : String(now[0]);
+        sel.addEventListener("change", () => {
+          const a = Number(sel.value);
+          if (a > 0) set({ edges: p.edges.map(([i, j]) => [i, j, a]), risers: p.risers.map(([i]) => [i, a]), sized: true });
+        });
+        rows.push(el("label", {}, "口径", sel));
+        if (p.risers.length) rows.push(field("立管の先", p.risersTo ?? 100, (v) => set({ risersTo: v })));
+        const slope = field("勾配 1/", p.slope ?? 100, () => {}, "");
+        slope.querySelector("input").id = "ve-slope";
+        rows.push(slope, button(slopePick ? "下流の端をタップ…" : "勾配を付ける", () => {
+          slopePick = !slopePick;
+          renderEdit();
+        }));
+        if (p.dz) rows.push(button("水平に戻す", () => set({ dz: undefined, slope: undefined })));
+        rows.push(button("同じ系統を全部この高さに", () => parts.update((q) => q.sys === p.sys && Boolean(q.nodes), { z0: p.z0, risersTo: p.risersTo })));
+      } else rows.push(field("外径", p.dia ?? 50, (v) => v > 0 && set({ dia: v })));
+    }
+    rows.push(button("消す", () => {
+      parts.remove(p.id);
+      selected = null;
+      renderEdit();
+    }));
+    rows.push(button("閉じる", () => onPick(null)));
+    v3.edit.replaceChildren(...rows);
+  }
+
+  /** 部品の一覧: 種類・系統ごとにまとめて、出す/隠す・消す。手で作った部品は、1つずつ。 */
+  function renderList() {
+    const groups = new Map();
+    for (const p of parts.list) {
+      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.poly ? "柱" : "壁") : p.id;
+      const g = groups.get(key) ?? { name: p.auto ? key : describePart(p), items: [] };
+      g.items.push(p);
+      groups.set(key, g);
+    }
+    v3.parts.replaceChildren(...[...groups.values()].map((g) => {
+      const ids = new Set(g.items.map((p) => p.id));
+      const on = el("input", { type: "checkbox", checked: g.items.some((p) => !p.off), ariaLabel: `${g.name}を表示` });
+      on.addEventListener("change", () => {
+        for (const p of parts.list) if (ids.has(p.id)) p.off = on.checked ? undefined : true; // 表示だけの切り替え(「戻す」の対象にしない)
+        parts.onChange();
+      });
+      return el("li", { className: "row-part" }, el("label", {}, on, el("span", { textContent: g.items.length > 1 ? `${g.name} ${g.items.length}個` : g.name })), button("消す", () => {
+        if (g.items.length > 1 && !confirm(`${g.name} ${g.items.length}個を消します。よろしいですか?(「戻る」で元に戻せます)`)) return;
+        parts.removeWhere((p) => ids.has(p.id));
+      }));
+    }));
+    if (parts.list.length === 0) v3.parts.append(el("li", { className: "note", textContent: "部品はありません" }));
+  }
+
+  // ---- 2Dの上に、部品を重ねる ----
+  function drawOver2d({ ctx, view: v, dpr, forExport }) {
+    if (forExport || parts.list.length === 0) return;
+    const S = (x, y) => [x * v.s + v.tx, v.ty - y * v.s];
+    const scale = getScale(), mode = getMode();
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = mode === "wall" || mode === "pipe" ? 0.55 : 0.3; // 3D化している最中は、はっきり
+    const poly = (pts) => pts.forEach(([x, y], i) => (i ? ctx.lineTo(...S(x, y)) : ctx.moveTo(...S(x, y))));
+    ctx.fillStyle = "#f08a24";
+    ctx.beginPath();
+    for (const p of parts.list) {
+      if (p.off || p.kind !== "wall") continue;
+      if (p.poly) {
+        poly(p.poly);
+        ctx.closePath();
+      } else if (p.seg) {
+        const [x1, y1, x2, y2] = p.seg, L = Math.hypot(x2 - x1, y2 - y1) || 1, ux = (x2 - x1) / L, uy = (y2 - y1) / L, h = p.thick / scale / 2;
+        let s = 0;
+        const solid = (a, b) => {
+          if (b <= a) return;
+          poly([[a, h], [b, h], [b, -h], [a, -h]].map(([t, d]) => [x1 + ux * t - uy * d, y1 + uy * t + ux * d]));
+          ctx.closePath();
+        };
+        for (const o of p.openings) {
+          if (o.type === "gap") continue;
+          solid(s, o.a / scale);
+          s = o.b / scale;
+        }
+        solid(s, L);
+      }
+    }
+    ctx.fill();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const p of parts.list) {
+      if (p.off) continue;
+      if (p.kind === "wall" && p.path) {
+        ctx.strokeStyle = "#f08a24";
+        ctx.lineWidth = Math.max(3, (p.thick / scale) * v.s);
+        ctx.beginPath();
+        poly(p.path);
+        if (p.closed) ctx.closePath();
+        ctx.stroke();
+      } else if (p.nodes) {
+        ctx.strokeStyle = aciToCss(p.color, false);
+        ctx.lineWidth = Math.max(5, (odOf(p.edges[0][2]) / scale) * v.s);
+        ctx.beginPath();
+        for (const [a, b] of p.edges) poly([p.nodes[a], p.nodes[b]]);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- ボタン ----
+  for (const b of document.querySelectorAll("[data-view-btn]")) b.addEventListener("click", () => b.dataset.viewBtn !== view && setView(b.dataset.viewBtn));
+  for (const b of document.querySelectorAll("[data-auto]")) b.addEventListener("click", () => (b.dataset.auto === "wall" ? autoWalls() : autoPipes()));
+  for (const b of document.querySelectorAll("[data-tap]")) b.addEventListener("click", async () => {
+    if (view === "3d") await setView("2d");
+    setMode(b.dataset.tap);
+  });
+  for (const b of v3.root.querySelectorAll("[data-v3d-view]")) b.addEventListener("click", () => view3d?.setView(b.dataset.v3dView));
+  $("fit").addEventListener("click", () => view !== "2d" && view3d?.setView("iso"));
+  v3.plan.addEventListener("change", () => view3d?.renderer && getEdits() && view3d.setPlan(getEdits().entities, { scale: getScale(), hidden: viewer.hiddenLayers, visible: v3.plan.checked }));
+  v3.xray.addEventListener("change", () => view3d?.renderer && view3d.setXray(v3.xray.checked));
+  $("v3d-undo").addEventListener("click", undo);
+  v3.listBtn.addEventListener("click", () => {
+    v3.list.hidden = !v3.list.hidden;
+    v3.listBtn.setAttribute("aria-pressed", String(!v3.list.hidden));
+  });
+  new ResizeObserver(() => view !== "2d" && view3d?.resize()).observe(v3.root);
+
+  return {
+    refresh,
+    setView,
+    tapWall,
+    tapPipe,
+    drawOver2d,
+    get view() {
+      return view;
+    },
+    /** 図形の編集やレイヤの表示が変わったとき: 読み取り結果を捨てる。 */
+    invalidate() {
+      version += 1;
+      stale = true;
+    },
+    /** 別の図面を開いたとき。 */
+    reset() {
+      version += 1;
+      stale = true;
+      selected = null;
+      slopePick = false;
+      if (view !== "2d") setView("2d");
+    },
+    hasPipeLayers: () => findPipeLayers(getEdits()?.entities ?? [], { scale: getScale(), isVisible, names: names() }).length > 0,
+    systems: PIPE_SYSTEMS,
+  };
+}

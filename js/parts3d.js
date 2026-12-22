@@ -4,12 +4,17 @@
 //   壁(なぞって作成): 平面図の上をなぞった折れ線(path)を、厚み・高さの壁にする。図形とは結びつかず、なぞった点を持つ。
 //   配管: 線を、円筒にする(中心の高さと外径を指定)。円は、その位置の立上り管。
 
+//   壁(自動): 図面から読み取った壁の芯線(seg)と、扉・窓の開口(openings)。柱は、四角(poly)を、高さぶん立ち上げる。
+//   配管(網): 節点(nodes)と辺(edges: [節点, 節点, 口径A])。曲がりは、曲げた管(エルボ)でつなぐ。立管(risers)は、risersTo の高さまで。
+import { odOf } from "./pipe-recognize.js";
+
 export const PART_KINDS = { wall: "壁・躯体", pipe: "配管" };
 const ARC_STEP_DEG = 10; // 円弧を、この角度ごとの直線に分ける
 
 export class PartStore {
   constructor(onChange = () => {}) {
     this.list = [];
+    this.past = [];
     this.onChange = onChange;
     this.onAdd = () => {};
   }
@@ -18,25 +23,58 @@ export class PartStore {
     return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
   }
 
+  /** 変える前の並びを、「戻す」のために控える。 */
+  #keep() {
+    this.past.push(this.list);
+    if (this.past.length > 100) this.past.shift();
+  }
+
   add(part) {
-    const p = { ...part, id: this.#id() };
-    this.list.push(p);
-    this.onAdd(p);
+    return this.addMany([part])[0];
+  }
+
+  /** いくつかの部品を、1回の操作として足す。replace: 先に除く部品を選ぶ関数。 */
+  addMany(parts, { replace = null } = {}) {
+    const made = parts.map((p) => ({ ...p, id: this.#id() }));
+    this.#keep();
+    this.list = [...(replace ? this.list.filter((p) => !replace(p)) : this.list), ...made];
+    this.onAdd(made[0]);
     this.onChange();
-    return p;
+    return made;
   }
 
   remove(id) {
-    const n = this.list.length;
-    this.list = this.list.filter((p) => p.id !== id);
-    if (this.list.length !== n) this.onChange();
-    return this.list.length !== n;
+    return this.removeWhere((p) => p.id === id) > 0;
   }
 
-  /** 最後に足した部品を取り消す。 */
+  /** 条件に合う部品を、1回の操作として消す。消した数を返す。 */
+  removeWhere(fn) {
+    const next = this.list.filter((p) => !fn(p));
+    const n = this.list.length - next.length;
+    if (n === 0) return 0;
+    this.#keep();
+    this.list = next;
+    this.onAdd(null);
+    this.onChange();
+    return n;
+  }
+
+  /** 条件に合う部品の値を変える(元の部品は書き換えず、差し替える)。 */
+  update(fn, patch) {
+    if (!this.list.some(fn)) return false;
+    this.#keep();
+    this.list = this.list.map((p) => (fn(p) ? { ...p, ...(typeof patch === "function" ? patch(p) : patch) } : p));
+    this.onAdd(null);
+    this.onChange();
+    return true;
+  }
+
+  /** 直前の操作(足す・消す・変える)を取り消す。 */
   undo() {
-    if (this.list.length === 0) return false;
-    this.list.pop();
+    if (this.past.length === 0) {
+      if (this.list.length === 0) return false;
+      this.list = this.list.slice(0, -1); // 読み込んだ部品は、最後の1つから消す
+    } else this.list = this.past.pop();
     this.onChange();
     return true;
   }
@@ -48,6 +86,7 @@ export class PartStore {
   /** 保存データを読み込む。図形の数が違うと、番号がずれるので読み込まない。 */
   load(data, baseCount) {
     this.list = [];
+    this.past = [];
     if (!data || !Array.isArray(data.items) || data.items.length === 0) {
       this.onChange();
       return { ok: true, count: 0 };
@@ -62,12 +101,19 @@ export class PartStore {
   }
 }
 
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+const isNet = (p) =>
+  Array.isArray(p.nodes) && p.nodes.length >= 2 && p.nodes.every((q) => nums(q, 2)) &&
+  Array.isArray(p.edges) && p.edges.length >= 1 && p.edges.every((e) => nums(e, 3) && p.nodes[e[0]] && p.nodes[e[1]] && e[2] > 0) &&
+  Array.isArray(p.risers) && p.risers.every((r) => nums(r, 2) && p.nodes[r[0]]) && (p.dz === undefined || nums(p.dz, p.nodes.length));
 const isPath = (path) => Array.isArray(path) && path.length >= 2 && path.every((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite));
 
 export function isValidPart(p) {
   return Boolean(
     p && typeof p.id === "string" && Object.hasOwn(PART_KINDS, p.kind) && Array.isArray(p.ids) && p.ids.every(Number.isInteger) &&
       (p.path === undefined || (p.kind === "wall" && isPath(p.path))) &&
+      (p.seg === undefined || (p.kind === "wall" && nums(p.seg, 4) && p.thick > 0 && Array.isArray(p.openings) && p.openings.every((o) => o && Number.isFinite(o.a) && Number.isFinite(o.b)))) &&
+      (p.poly === undefined || (p.kind === "wall" && isPath(p.poly) && p.poly.length >= 3)) && (p.nodes === undefined || (p.kind === "pipe" && isNet(p))) &&
       Number.isFinite(p.z0) && (p.h === undefined || Number.isFinite(p.h)) && (p.dia === undefined || Number.isFinite(p.dia)) && (p.thick === undefined || Number.isFinite(p.thick))
   );
 }
@@ -102,17 +148,30 @@ export function segmentsOf(e) {
 /**
  * 部品から、3Dの形を作る。座標はメートル、Yが上(高さ)、Zは、平面図の下向き(平面図のYの逆)。
  * scale: 縮尺の分母(用紙mm → 実寸mm)。 entities: 編集後の図形(消した図形は null)。
- * 戻り値: { quads: [{c: [[x,y,z]×4], color, part}], cyls: [{a, b, r, color, part}], spheres: [{c, r, color, part}] }
+ * 戻り値: { quads: [{c: [[x,y,z]×4], color, part, mat}], cyls: [{a, b, r, color, part}], spheres: [{c, r, color, part}],
+ *          tubes: [{pts: [[x,y,z]…], r, color, part}], lines: [[p,q]…](輪郭線。ほかの壁の中に隠れる所は除いてある) }
+ * mat: "glass"(窓ガラス)・"door"(扉)。なければ、ふつうの面。
  */
 export function buildScene(parts, entities, { scale = 100 } = {}) {
   const s = scale / 1000; // 用紙mm → 実寸m
   const P = (x, y, zmm) => [x * s, zmm / 1000, -y * s];
-  const out = { quads: [], cyls: [], spheres: [] };
+  const out = { quads: [], cyls: [], spheres: [], tubes: [], lines: [] };
+  const solids = []; // 自動の壁・柱: 輪郭線を、互いに重なる所で切り取るため
   for (const part of parts) {
     const color = part.color ?? 7;
     const meta = { color, part: part.id, kind: part.kind };
     const sources = part.ids.map((i) => entities[i]).filter(isPartSource);
+    if (part.seg || part.poly) {
+      if (part.seg) buildWall(part, scale, P, out, solids, meta);
+      else buildPillar(part, P, out, solids, meta);
+      continue;
+    }
+    if (part.nodes) {
+      buildPipes(part, P, out, meta);
+      continue;
+    }
     if (part.kind === "wall") {
+      meta.outline = true; // 面の輪郭線を出す
       const z0 = part.z0;
       const z1 = part.z0 + (part.h ?? 2700);
       const half = (part.thick ?? 0) > 0 ? part.thick / scale / 2 : 0; // 厚みの半分(用紙mm)
@@ -186,17 +245,260 @@ export function buildScene(parts, entities, { scale = 100 } = {}) {
       }
     }
   }
+  trimLines(solids, P, out);
   return out;
+}
+
+export const WALL_DEFAULTS = { h: 2700, doorTop: 2000, sill: 900, windowTop: 2000 };
+
+/** 自動で読み取った壁: 開口の所は、扉なら上の垂れ壁、窓なら腰壁と垂れ壁だけを残す。 */
+function buildWall(part, scale, P, out, solids, meta) {
+  const [x1, y1, x2, y2] = part.seg;
+  const L = Math.hypot(x2 - x1, y2 - y1); // 用紙mm
+  if (!(L > 0)) return;
+  const ux = (x2 - x1) / L, uy = (y2 - y1) / L, half = part.thick / scale / 2;
+  const at = (s, d) => [x1 + ux * s - uy * d, y1 + uy * s + ux * d];
+  const z0 = part.z0, z1 = z0 + (part.h ?? WALL_DEFAULTS.h);
+  const solid = { boxes: [], edges: [], order: solids.length };
+  const box = (a, b, lo, hi, capA, capB) => {
+    if (b - a < 1e-6 || hi - lo < 1) return;
+    const f = [at(a, half), at(b, half), at(b, -half), at(a, -half)];
+    solid.boxes.push({ f, z0: lo, z1: hi });
+    const p = f.map(([x, y]) => P(x, y, lo)), q = f.map(([x, y]) => P(x, y, hi));
+    for (const k of [0, 1, 2, 3]) if ((k !== 1 || capB) && (k !== 3 || capA)) out.quads.push({ c: [p[k], p[(k + 1) % 4], q[(k + 1) % 4], q[k]], ...meta });
+    out.quads.push({ c: q, ...meta }, { c: p, ...meta });
+  };
+  const line = (p, q, za, zb) => solid.edges.push([p, q, za, zb]);
+  const clampTop = (z) => Math.min(z1, z0 + Math.max(0, z));
+  const ops = part.openings
+    .filter((o) => o.type !== "gap")
+    .map((o) => {
+      const a = Math.max(0, o.a / scale), b = Math.min(L, o.b / scale);
+      const lo = o.type === "window" ? clampTop(part.sill ?? WALL_DEFAULTS.sill) : z0;
+      const hi = clampTop(o.type === "window" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop));
+      return { a, b, lo, hi: Math.max(lo, hi), type: o.type };
+    })
+    .filter((o) => o.b - o.a > 1e-6 && o.hi > o.lo)
+    .sort((p, q) => p.a - q.a);
+  let s = 0;
+  const floor = []; // 床に接している区間
+  for (const o of ops) {
+    if (o.a > s) {
+      box(s, o.a, z0, z1, true, true);
+      floor.push([s, o.a]);
+    }
+    if (o.lo > z0) {
+      box(o.a, o.b, z0, o.lo, o.a <= 0, o.b >= L);
+      floor.push([o.a, o.b]);
+    }
+    box(o.a, o.b, o.hi, z1, o.a <= 0, o.b >= L);
+    // 開口の輪郭
+    for (const d of [half, -half]) {
+      const p = at(o.a, d), q = at(o.b, d);
+      if (o.a > 0) line(p, p, o.lo, o.hi);
+      if (o.b < L) line(q, q, o.lo, o.hi);
+      line(p, q, o.hi, o.hi);
+      if (o.lo > z0) line(p, q, o.lo, o.lo);
+    }
+    for (const e of [o.a, o.b]) {
+      line(at(e, half), at(e, -half), o.hi, o.hi);
+      line(at(e, half), at(e, -half), o.lo, o.lo);
+    }
+    // 窓ガラス・扉
+    if (o.type !== "open") {
+      const p = at(o.a, 0), q = at(o.b, 0);
+      out.quads.push({ c: [P(...p, o.lo), P(...q, o.lo), P(...q, o.hi), P(...p, o.hi)], ...meta, mat: o.type === "window" ? "glass" : "door" });
+    }
+    s = Math.max(s, o.b);
+  }
+  if (s < L) {
+    box(s, L, z0, z1, true, true);
+    floor.push([s, L]);
+  }
+  for (const d of [half, -half]) {
+    line(at(0, d), at(L, d), z1, z1);
+    for (const [a, b] of floor) line(at(a, d), at(b, d), z0, z0);
+  }
+  for (const e of [0, L]) {
+    const o = ops.find((k) => (e === 0 ? k.a <= 0 : k.b >= L));
+    line(at(e, half), at(e, -half), z1, z1);
+    if (!o) line(at(e, half), at(e, -half), z0, z0);
+    for (const d of [half, -half]) {
+      if (!o) line(at(e, d), at(e, d), z0, z1);
+      else {
+        line(at(e, d), at(e, d), o.hi, z1);
+        if (o.lo > z0) line(at(e, d), at(e, d), z0, o.lo);
+      }
+    }
+  }
+  solids.push(solid);
+}
+
+/** 柱: 四角を、高さぶん立ち上げる。 */
+function buildPillar(part, P, out, solids, meta) {
+  const z0 = part.z0, z1 = z0 + (part.h ?? WALL_DEFAULTS.h), n = part.poly.length;
+  const lo = part.poly.map(([x, y]) => P(x, y, z0)), hi = part.poly.map(([x, y]) => P(x, y, z1));
+  const solid = { boxes: [{ f: part.poly, z0, z1 }], edges: [], order: solids.length };
+  for (let k = 0; k < n; k++) {
+    const m = (k + 1) % n;
+    out.quads.push({ c: [lo[k], lo[m], hi[m], hi[k]], ...meta });
+    solid.edges.push([part.poly[k], part.poly[m], z0, z0], [part.poly[k], part.poly[m], z1, z1], [part.poly[k], part.poly[k], z0, z1]);
+  }
+  for (let k = 1; k + 1 < n; k += 2) {
+    const e = Math.min(k + 2, n - 1);
+    out.quads.push({ c: [hi[0], hi[k], hi[k + 1], hi[e]], ...meta }, { c: [lo[0], lo[k], lo[k + 1], lo[e]], ...meta });
+  }
+  solids.push(solid);
+}
+
+const TRIM_EPS = 0.02; // 用紙mm
+
+/** 線分 p→q のうち、凸な四角 f の中に入る区間 [t0,t1](eps: 四角を広げる量)。なければ null。 */
+function insideRange(p, q, f, eps) {
+  let t0 = 0, t1 = 1, area = 0;
+  for (let i = 0; i < f.length; i++) {
+    const [ax, ay] = f[i], [bx, by] = f[(i + 1) % f.length];
+    area += ax * by - bx * ay;
+  }
+  const sign = area > 0 ? 1 : -1;
+  for (let i = 0; i < f.length; i++) {
+    const [ax, ay] = f[i], [bx, by] = f[(i + 1) % f.length];
+    const L = Math.hypot(bx - ax, by - ay);
+    if (L === 0) continue;
+    const nx = (-(by - ay) / L) * sign, ny = ((bx - ax) / L) * sign; // 内向き
+    const dp = (p[0] - ax) * nx + (p[1] - ay) * ny + eps, dq = (q[0] - ax) * nx + (q[1] - ay) * ny + eps;
+    if (dp < 0 && dq < 0) return null;
+    if (dp < 0) t0 = Math.max(t0, dp / (dp - dq));
+    else if (dq < 0) t1 = Math.min(t1, dp / (dp - dq));
+    if (t0 >= t1 && !(p[0] === q[0] && p[1] === q[1])) return null;
+  }
+  return [t0, t1];
+}
+
+/** 壁どうしが重なる所の、中に隠れる輪郭線を切り取って、出す。 */
+function trimLines(solids, P, out) {
+  const cell = 25, grid = new Map();
+  const span = (pts) => [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+  const cells = (b, fn) => {
+    for (let i = Math.floor((b[0] - 1) / cell); i <= Math.floor((b[2] + 1) / cell); i++) for (let j = Math.floor((b[1] - 1) / cell); j <= Math.floor((b[3] + 1) / cell); j++) fn(`${i},${j}`);
+  };
+  for (const s of solids) for (const b of s.boxes) {
+    const it = { ...b, order: s.order };
+    cells(span(b.f), (k) => {
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(it);
+    });
+  }
+  for (const s of solids) {
+    for (const [p, q, za, zb] of s.edges) {
+      const near = new Set();
+      cells(span([p, q]), (k) => grid.get(k)?.forEach((b) => b.order !== s.order && near.add(b)));
+      const upright = p[0] === q[0] && p[1] === q[1];
+      if (upright) {
+        // たての線: ほかの壁の中か、面の途中にあれば消す(角と角が合う所は残す)
+        let parts = [[za, zb]];
+        for (const b of near) {
+          if (!insideRange(p, q, b.f, TRIM_EPS)) continue;
+          if (b.f.some((c) => Math.hypot(c[0] - p[0], c[1] - p[1]) < TRIM_EPS * 1.5) && b.order > s.order) continue;
+          if (b.f.some((c) => Math.hypot(c[0] - p[0], c[1] - p[1]) < TRIM_EPS * 1.5) && b.z0 <= za && b.z1 >= zb) {
+            // 同じ角を、両方が描くことになるので、片方だけにする
+            parts = [];
+            break;
+          }
+          parts = parts.flatMap(([a, c]) => (b.z1 <= a || b.z0 >= c ? [[a, c]] : [[a, b.z0], [b.z1, c]].filter(([u, v]) => v - u > 1)));
+        }
+        for (const [a, c] of parts) out.lines.push([P(p[0], p[1], a), P(p[0], p[1], c)]);
+        continue;
+      }
+      let parts = [[0, 1]];
+      for (const b of near) {
+        if (b.z0 > za + 0.5 || b.z1 < za - 0.5) continue;
+        const r = insideRange(p, q, b.f, b.order < s.order ? TRIM_EPS : -TRIM_EPS);
+        if (!r || r[1] - r[0] < 1e-6) continue;
+        parts = parts.flatMap(([a, c]) => (r[1] <= a || r[0] >= c ? [[a, c]] : [[a, r[0]], [r[1], c]].filter(([u, v]) => v - u > 1e-4)));
+        if (!parts.length) break;
+      }
+      const mid = (t) => P(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, za);
+      for (const [a, c] of parts) out.lines.push([mid(a), mid(c)]);
+    }
+  }
+}
+
+const v3 = {
+  sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  add: (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k],
+  len: (a) => Math.hypot(a[0], a[1], a[2]),
+  dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+};
+const unit = (a) => {
+  const n = v3.len(a) || 1;
+  return [a[0] / n, a[1] / n, a[2] / n];
+};
+const ELBOW_STEPS = 6;
+
+/** 配管の網: まっすぐな管と、曲がり(エルボ)・分かれ目(T字)。 */
+function buildPipes(part, P, out, meta) {
+  const pts = part.nodes.map(([x, y], i) => P(x, y, part.z0 + (part.dz?.[i] ?? 0)));
+  const segs = part.edges.map(([a, b, A]) => ({ a, b, r: odOf(A) / 2000 }));
+  for (const [n, A] of part.risers) {
+    const to = (part.risersTo ?? 100) - (part.z0 + (part.dz?.[n] ?? 0));
+    if (Math.abs(to) < 30) continue;
+    pts.push(v3.add(pts[n], [0, to / 1000, 0]));
+    segs.push({ a: n, b: pts.length - 1, r: odOf(A) / 2000 });
+  }
+  const at = pts.map(() => []);
+  segs.forEach((s) => {
+    s.len = v3.len(v3.sub(pts[s.b], pts[s.a]));
+    s.cut = { a: 0, b: 0 };
+    at[s.a].push({ s, end: "a" });
+    at[s.b].push({ s, end: "b" });
+  });
+  const away = ({ s, end }) => unit(end === "a" ? v3.sub(pts[s.b], pts[s.a]) : v3.sub(pts[s.a], pts[s.b]));
+  at.forEach((ends, n) => {
+    if (ends.length === 2 && ends[0].s.len > 0 && ends[1].s.len > 0) {
+      const [p, q] = ends, u = away(p), w = away(q);
+      const turn = Math.PI - Math.acos(Math.max(-1, Math.min(1, v3.dot(u, w)))); // 曲がる角度
+      const r = Math.max(p.s.r, q.s.r);
+      if (turn > 0.03 && turn < 2.8) {
+        const t = Math.min(r * 3 * Math.tan(turn / 2), p.s.len * 0.45, q.s.len * 0.45);
+        p.s.cut[p.end] = t;
+        q.s.cut[q.end] = t;
+        const R = t / Math.tan(turn / 2);
+        const c0 = v3.add(pts[n], u, t), c1 = v3.add(pts[n], w, t);
+        const mid = unit(v3.add(u, w)), center = v3.add(pts[n], mid, Math.hypot(t, R));
+        const e0 = v3.sub(c0, center), e1 = v3.sub(c1, center);
+        const path = [];
+        for (let k = 0; k <= ELBOW_STEPS; k++) {
+          const f = k / ELBOW_STEPS, a = Math.sin((1 - f) * turn) / Math.sin(turn), b = Math.sin(f * turn) / Math.sin(turn);
+          path.push(v3.add(center, [e0[0] * a + e1[0] * b, e0[1] * a + e1[1] * b, e0[2] * a + e1[2] * b]));
+        }
+        out.tubes.push({ pts: path, r: r * 1.04, ...meta });
+      } else if (Math.abs(p.s.r - q.s.r) < 1e-6) return;
+      else out.spheres.push({ c: pts[n], r, ...meta });
+    } else if (ends.length > 2) out.spheres.push({ c: pts[n], r: Math.max(...ends.map((e) => e.s.r)) * 1.12, ...meta });
+  });
+  for (const s of segs) {
+    if (!(s.len > 0)) continue;
+    const u = unit(v3.sub(pts[s.b], pts[s.a]));
+    if (s.len - s.cut.a - s.cut.b < 1e-5) continue;
+    out.tubes.push({ pts: [v3.add(pts[s.a], u, s.cut.a), v3.add(pts[s.b], u, -s.cut.b)], r: s.r, ...meta });
+  }
 }
 
 /** 部品が、いまの図形のどれにも対応しなくなったか(すべて消した、など)。 */
 export function isEmptyPart(part, entities) {
-  if (part.path) return false;
+  if (part.path || part.seg || part.poly || part.nodes) return false;
   return !part.ids.some((i) => isPartSource(entities[i]));
 }
 
 /** 部品の説明(一覧に出す文)。 */
 export function describePart(part) {
+  if (part.seg) return `${part.label || "壁"}: 下端${part.z0}mm・高さ${part.h}mm・厚み${Math.round(part.thick)}mm`;
+  if (part.poly) return `${part.label || "柱"}: 下端${part.z0}mm・高さ${part.h}mm`;
+  if (part.nodes) {
+    const a = [...new Set(part.edges.map((e) => e[2]))].sort((p, q) => p - q);
+    return `${part.label || "配管"}: 中心高さ${part.z0}mm・口径${a.join("・")}A`;
+  }
   const n = part.ids.length;
   if (part.path) return `${part.label || "壁"}: なぞって作成(${part.path.length}点${part.closed ? "・閉じる" : ""})、下端${part.z0}mm・高さ${part.h}mm・厚み${part.thick}mm`;
   if (part.kind === "wall") return `${part.label || "壁・躯体"}: ${n}図形、下端${part.z0}mm・高さ${part.h}mm${part.thick > 0 ? `・厚み${part.thick}mm` : ""}`;

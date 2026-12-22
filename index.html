@@ -20,7 +20,11 @@
     <button id="od-btn" class="btn" type="button">OneDrive</button>
     <button id="fit" class="btn" type="button" disabled title="図面の全体を表示">全体</button>
     <button id="layers-btn" class="btn" type="button" disabled title="レイヤ名の一覧">レイヤ一覧</button>
-    <button id="v3d-btn" class="btn" type="button" disabled>3D</button>
+    <span class="seg" role="group" aria-label="2D・3Dの切り替え">
+      <button class="btn" type="button" data-view-btn="2d" aria-pressed="true" disabled>2D</button>
+      <button class="btn" type="button" data-view-btn="3d" aria-pressed="false" disabled>3D</button>
+      <button class="btn seg-wide" type="button" data-view-btn="split" aria-pressed="false" disabled title="2Dと3Dを並べて表示">並べる</button>
+    </span>
     <button id="theme" class="btn" type="button" aria-label="背景色を切り替え">白/黒</button>
   </header>
 
@@ -33,11 +37,19 @@
         <button class="btn small" type="button" data-tool="route" aria-pressed="false">ルート</button>
       </span>
       <span id="w-opts" class="tool-row wall-opts" role="group" aria-label="壁の設定" hidden>
+        <button class="btn small primary" type="button" data-auto="wall">自動</button>
+        <button class="btn small" type="button" data-wall-how="tap" aria-pressed="true">タップ</button>
+        <button class="btn small" type="button" data-wall-how="trace" aria-pressed="false">なぞる</button>
         <label>高さ<input id="w-h" type="number" inputmode="decimal" step="any" value="2700" aria-label="壁の高さ(mm)"></label>
+        <span id="w-trace" class="tool-row" hidden>
         <label>厚み<input id="w-t" type="number" inputmode="decimal" step="any" value="150" aria-label="壁の厚み(mm)"></label>
-        <label>下端<input id="w-z" type="number" inputmode="decimal" step="any" value="0" aria-label="壁の下端の高さ(mm)"></label>
         <label>線の<select id="w-a" aria-label="なぞる線の位置"><option value="center">中心</option><option value="left">左側</option><option value="right">右側</option></select></label>
-        <span class="hint">単位mm。なぞる線が壁の中心か、左右の面か</span>
+        </span>
+        <label>下端<input id="w-z" type="number" inputmode="decimal" step="any" value="0" aria-label="壁の下端の高さ(mm)"></label>
+      </span>
+      <span id="p-opts" class="tool-row wall-opts" role="group" aria-label="配管の設定" hidden>
+        <button class="btn small primary" type="button" data-auto="pipe">自動</button>
+        <label>中心の高さ<input id="p-z" type="number" inputmode="decimal" step="any" placeholder="系統ごと" aria-label="配管の中心の高さ(mm)。空なら系統ごとの高さ"></label>
       </span>
       <span id="s-opts" class="tool-row" role="group" aria-label="図形の種類" hidden></span>
       <span id="a-opts" class="tool-row" role="group" aria-label="属性" hidden>
@@ -88,7 +100,8 @@
       <button class="tool" type="button" data-tool="mark" aria-pressed="false" title="基準点">⊕ 基準点</button>
       <button class="tool" type="button" data-tool="pen" aria-pressed="false" title="赤ペン">✎ 赤ペン</button>
       <button class="tool" type="button" data-tool="text" aria-pressed="false" title="コメント(図面とは別の書き込み)">💬 コメント</button>
-      <button class="tool" type="button" data-tool="wall" aria-pressed="false" title="壁をなぞって3Dにする">▦ 壁3D</button>
+      <button class="tool" type="button" data-tool="wall" aria-pressed="false" title="壁を3Dにする(自動・タップ・なぞる)">▦ 壁3D</button>
+      <button class="tool" type="button" data-tool="pipe" aria-pressed="false" title="配管を3Dにする(自動・タップ)">◎ 配管3D</button>
     </nav>
 
     <main class="stage" id="stage">
@@ -97,6 +110,32 @@
         <p>JWW・DXFファイルをここ(画面のどこでも)にドラッグするか、<br>左上の「開く」から選んでください。</p>
         <p class="note">図面はこの端末の中だけで処理され、外部には送信されません。</p>
       </div>
+      <section id="v3d" class="v3d" hidden aria-label="3D表示">
+        <div class="v3d-bar">
+          <button class="btn small" type="button" data-v3d-view="iso">斜め</button>
+          <button class="btn small" type="button" data-v3d-view="top">真上</button>
+          <button class="btn small" type="button" data-v3d-view="front">正面</button>
+          <button class="btn small" type="button" data-auto="wall">壁を起こす</button>
+          <button class="btn small" type="button" data-auto="pipe">配管を起こす</button>
+          <label class="opt"><input id="v3d-xray" type="checkbox"> 壁を透かす</label>
+          <label class="opt"><input id="v3d-plan" type="checkbox" checked> 図面</label>
+          <button id="v3d-undo" class="btn small" type="button" title="直前の操作を取り消す">↶ 戻る</button>
+          <button id="v3d-list-btn" class="btn small" type="button" aria-pressed="false">部品</button>
+        </div>
+        <div class="v3d-stage"><canvas id="v3d-canvas"></canvas></div>
+        <div id="v3d-empty" class="v3d-empty" hidden>
+          <p>図面から、3Dを起こします。</p>
+          <button class="btn primary" type="button" data-auto="wall">壁を自動で起こす</button>
+          <button class="btn primary" type="button" data-auto="pipe">配管を自動で起こす</button>
+          <button class="btn" type="button" data-tap="wall">壁を1枚ずつタップ</button>
+          <button class="btn" type="button" data-tap="pipe">配管を1本ずつタップ</button>
+        </div>
+        <div id="v3d-edit" class="v3d-edit wall-opts" hidden></div>
+        <div id="v3d-list" class="v3d-list" hidden>
+          <ul id="v3d-parts" class="od-list"></ul>
+        </div>
+        <div id="v3d-info" class="v3d-info" role="status"></div>
+      </section>
       <div id="busy" class="busy" hidden>読み込み中…</div>
     </main>
 
@@ -191,6 +230,52 @@
     </form>
   </dialog>
 
+  <dialog id="wa" class="od">
+    <form method="dialog" class="od-body">
+      <strong>壁を自動で起こす</strong>
+      <p id="wa-msg" class="note"></p>
+      <div class="pair">
+        <label class="opt"><input type="radio" name="wa-area" value="all" checked> 図面の全体</label>
+        <label class="opt"><input type="radio" name="wa-area" value="screen"> 見えている範囲</label>
+      </div>
+      <div class="grid2">
+        <label class="opt">壁の高さ <input id="wa-h" class="search" type="number" inputmode="decimal" step="any"> mm</label>
+        <label class="opt">下端 <input id="wa-z" class="search" type="number" inputmode="decimal" step="any"> mm</label>
+        <label class="opt">扉の高さ <input id="wa-door" class="search" type="number" inputmode="decimal" step="any"> mm</label>
+        <label class="opt">窓の下 <input id="wa-sill" class="search" type="number" inputmode="decimal" step="any"> mm</label>
+        <label class="opt">窓の上 <input id="wa-win" class="search" type="number" inputmode="decimal" step="any"> mm</label>
+      </div>
+      <div class="pair">
+        <label class="opt"><input id="wa-open" type="checkbox" checked> 扉・窓をあける</label>
+        <label class="opt"><input id="wa-col" type="checkbox" checked> 柱も起こす</label>
+      </div>
+      <details id="wa-more"><summary>壁のレイヤ(違うときだけ直す)</summary><div id="wa-layers" class="pick-list"></div></details>
+      <div class="row">
+        <button class="btn" value="cancel" formnovalidate>やめる</button>
+        <button class="btn primary" value="ok">起こす</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pa" class="od">
+    <form method="dialog" class="od-body">
+      <strong>配管を自動で起こす</strong>
+      <p id="pa-msg" class="note"></p>
+      <div class="pair">
+        <label class="opt"><input type="radio" name="pa-area" value="all" checked> 図面の全体</label>
+        <label class="opt"><input type="radio" name="pa-area" value="screen"> 見えている範囲</label>
+      </div>
+      <label class="opt"><input id="pa-under" type="checkbox"> 床下の配管(外すと、天井の中の高さ)</label>
+      <p class="note">系統ごとの、管の中心の高さ(床=0)</p>
+      <div id="pa-rows" class="pick-list"></div>
+      <label class="opt">立管(丸の所)の先の高さ <input id="pa-top" class="search" type="number" inputmode="decimal" step="any" style="width:6em"> mm</label>
+      <div class="row">
+        <button class="btn" value="cancel" formnovalidate>やめる</button>
+        <button id="pa-ok" class="btn primary" value="ok">起こす</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="p3" class="od">
     <form method="dialog" class="od-body">
       <strong>選んだ図形を3D化する</strong>
@@ -214,22 +299,6 @@
       </div>
     </form>
   </dialog>
-
-  <section id="v3d" class="v3d" hidden aria-label="3D表示">
-    <div class="v3d-bar">
-      <button id="v3d-close" class="btn small" type="button">閉じる</button>
-      <button class="btn small" type="button" data-v3d-view="iso">斜め</button>
-      <button class="btn small" type="button" data-v3d-view="top">真上</button>
-      <button class="btn small" type="button" data-v3d-view="front">正面</button>
-      <label class="opt"><input id="v3d-plan" type="checkbox" checked> 図面を床に表示</label>
-      <button id="v3d-list-btn" class="btn small" type="button">部品一覧</button>
-    </div>
-    <div class="v3d-stage"><canvas id="v3d-canvas"></canvas></div>
-    <div id="v3d-info" class="v3d-info" role="status"></div>
-    <div id="v3d-list" class="v3d-list" hidden>
-      <ul id="v3d-parts" class="od-list"></ul>
-    </div>
-  </section>
 
   <dialog id="txt" class="od">
     <form method="dialog" class="od-body">

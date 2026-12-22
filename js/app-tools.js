@@ -10,8 +10,8 @@ import { makeJpegPdf } from "./pdf.js";
 import { batchToPdf } from "./batch-pdf.js";
 import { prepareFigure } from "./figure-import.js";
 import { buildDxf } from "./dxf-export.js";
-import { PartStore, PART_KINDS, buildScene, describePart, isPartSource } from "./parts3d.js";
-import { View3D } from "./view3d.js";
+import { PartStore, isPartSource } from "./parts3d.js";
+import { setup3d } from "./app-3d.js";
 import { detectWalls } from "./wall-detect.js";
 import { readDxfText } from "../vendor/ezjww.mjs";
 
@@ -30,7 +30,8 @@ const HINTS = {
   arrow: "矢印: 根元 → 先端を指示",
   rect: "矩形: 対角の2点を指示(「数値」で大きさ)",
   circle: "円: 中心 → 円周上の点を指示(「数値」で半径)",
-  wall: "壁3D: 壁の線を順に指示 →「完了」。最初の点にもう一度触れると、輪を閉じます",
+  wall: "壁3D: 壁をタップすると起こす・もう一度で外す。「自動」なら、まとめて起こす",
+  pipe: "配管3D: 配管の線をタップすると、つながった管を起こす・もう一度で外す。「自動」なら、まとめて起こす",
   ctext: "文字: 書く位置を指示。大きさ・種類は「属性取得」",
   pen: "赤ペン: なぞって書く",
   text: "コメント(図面とは別の書き込み): 置く位置を指示",
@@ -71,9 +72,9 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     add: $("t-add"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
     done: $("t-done"), cancel: $("t-cancel"), copy: $("t-copy"), edit: $("t-edit"), del: $("t-del"), undo: $("t-undo"), exportBtn: $("t-export"),
     txt: $("txt"), txtInput: $("txt-input"), txtTitle: $("txt-title"), txtSizeRow: $("txt-size-row"), txtSize: $("txt-size"), resume: $("resume"),
-    opts: $("opts"), mOpts: $("m-opts"), aOpts: $("a-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
+    opts: $("opts"), mOpts: $("m-opts"), aOpts: $("a-opts"), wTrace: $("w-trace"), wHow: $("w-how"), pOpts: $("p-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
     groups: [...document.querySelectorAll("[data-group]")],
-    sOpts: $("s-opts"), autoWall: $("t-autowall"), wOpts: $("w-opts"), wH: $("w-h"), wT: $("w-t"), wZ: $("w-z"), wA: $("w-a"), to3d: $("t-3d"), v3dBtn: $("v3d-btn"),
+    sOpts: $("s-opts"), autoWall: $("t-autowall"), wOpts: $("w-opts"), wH: $("w-h"), wT: $("w-t"), wZ: $("w-z"), wA: $("w-a"), to3d: $("t-3d"),
     ex: $("ex"), exMsg: $("ex-msg"), exOverlay: $("ex-overlay"), exAutosave: $("ex-autosave"), exDraft: $("ex-draft"),
   };
 
@@ -167,7 +168,10 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     syncUi(); // 取り消しなどで、選んでいた注釈がなくなったときに、ボタンの表示を合わせる
   });
   store.onCheckpoint = () => history.push("ann");
-  const parts = new PartStore(() => afterChange()); // 3D部品(平面図の図形に、高さなどをつけたもの)
+  const parts = new PartStore(() => {
+    afterChange();
+    three.refresh();
+  }); // 3D部品(平面図の図形に、高さなどをつけたもの)
   parts.onAdd = () => history.push("part");
 
   const getScale = () => {
@@ -197,6 +201,8 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     },
     getWallParams: () => wallParams(),
     onWall: ({ path, closed }) => makeWall(path, closed),
+    onTapWall: (at, tol) => three.tapWall(at, tol),
+    onTapPipe: (at, tol) => three.tapPipe(at, tol),
     askText: (at, initial) => askText(at, initial),
     askDrawText: ({ initial, height }) => askDrawText(initial, height),
     onNotice: (msg) => flash(msg),
@@ -206,6 +212,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   });
 
   viewer.overlay = (frame) => {
+    three.drawOver2d(frame);
     if (!frame.forExport) textRects.clear();
     const snap = tools.mode === "select" ? objectTool.snapHit : tools.snap;
     drawAnnotations(frame, { items: store.items, draft: tools.draft, snap, selectedId: tools.selectedId, rects: textRects });
@@ -297,7 +304,11 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     el.aOpts.hidden = !attrMode;
     const wallMode = tools.mode === "wall";
     el.wOpts.hidden = !wallMode;
-    el.opts.hidden = !(measuring || attrMode || wallMode);
+    el.pOpts.hidden = tools.mode !== "pipe";
+    const tapping = wallMode && !tools.wallTrace;
+    for (const b of document.querySelectorAll("[data-wall-how]")) b.setAttribute("aria-pressed", String((b.dataset.wallHow === "trace") === tools.wallTrace));
+    el.wTrace.hidden = !tools.wallTrace;
+    el.opts.hidden = !(measuring || attrMode || wallMode || tools.mode === "pipe");
     if (attrMode) {
       el.pick.setAttribute("aria-pressed", String(tools.picking));
       el.attrInfo.textContent = tools.picking ? "取りたい既存の図形をタップ" : tools.attrSummary();
@@ -308,7 +319,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     const drafting = tools.drafting;
     el.done.hidden = !drafting;
     el.cancel.hidden = !drafting;
-    el.hint.textContent = flashText || HINTS[tools.mode] + (info && drafting ? `(${info.count}点)` : "") + (POINT_MODES.has(tools.mode) ? POINT_HOW : "");
+    el.hint.textContent = flashText || (wallMode && !tapping ? "壁3D: 壁の線を順に指示 →「完了」。最初の点にもう一度触れると、輪を閉じます" : HINTS[tools.mode]) + (info && drafting ? `(${info.count}点)` : "") + (POINT_MODES.has(tools.mode) && !tapping ? POINT_HOW : "");
     const need = info?.kind === "area" ? 3 : 2;
     el.done.disabled = !info || info.count < need;
     const shapeDraft = tools.shapeDrafting;
@@ -349,7 +360,15 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     }
   }
 
-  for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => tools.setMode(b.dataset.tool));
+  for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => {
+    if (three.view === "3d") three.setView("2d"); // 図面を指示するコマンドは、2Dで行う
+    tools.setMode(b.dataset.tool);
+  });
+  for (const b of document.querySelectorAll("[data-wall-how]")) b.addEventListener("click", () => {
+    tools.cancel();
+    tools.wallTrace = b.dataset.wallHow === "trace";
+    syncUi();
+  });
   viewer.onSwipeBack = () => tools.setMode("move"); // 右から左へのスワイプ: どのコマンドからも「画面」に戻る
   // キー操作: Esc・Ctrl+Z=戻る(Jw_cadと同じ)、Delete=選んだ図形を消去
   document.addEventListener("keydown", (ev) => {
@@ -394,10 +413,11 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   el.edit.addEventListener("click", () => tools.editSelectedText());
   el.to3d.addEventListener("click", () => makePart());
   el.autoWall.addEventListener("click", () => autoSelectWalls());
-  el.v3dBtn.addEventListener("click", () => openView3d());
   el.scale.addEventListener("change", () => {
     store.settings.scale = getScale();
     afterChange();
+    three.invalidate();
+    three.refresh();
   });
   el.exportBtn.addEventListener("click", () => {
     el.exMsg.textContent = "";
@@ -461,7 +481,6 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
       kind, ids, z0: vals.z0, h: vals.h, ...(kind === "wall" ? { thick: vals.t } : { dia: vals.d }),
       color: kind === "pipe" && Number.isInteger(first?.color) ? first.color : 7, label: p3.label.value.trim(), // 壁は、元の線の色に関係なく、灰色
     });
-    flash(`3D化しました(右上の「3D」で見られます)`);
   }
 
   /** 画面に見えている範囲から、壁らしい線(厚みの合う平行な2本線)を探して、選ぶ。条件は、ダイアログで変えられる。 */
@@ -519,75 +538,15 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     const w = wallParams();
     if (!(w.height > 0)) return flash("壁の高さは、0より大きい数にしてください");
     parts.add({ kind: "wall", ids: [], path, closed, z0: w.z0, h: w.height, thick: w.thick, align: w.align, color: 7, label: "" });
-    flash(`壁を作りました(高さ${w.height}・厚み${w.thick}mm)。「3D」で見られます`);
   }
 
-  let view3d = null;
-  const v3 = { root: $("v3d"), canvas: $("v3d-canvas"), info: $("v3d-info"), plan: $("v3d-plan"), list: $("v3d-list"), parts: $("v3d-parts"), listBtn: $("v3d-list-btn") };
-
-  function refreshView3d({ resetView = false } = {}) {
-    const scale = getScale();
-    const shapes = buildScene(parts.list, edits.entities, { scale });
-    view3d.setParts(shapes);
-    view3d.setPlan(edits.entities, { scale, hidden: viewer.hiddenLayers, visible: v3.plan.checked });
-    if (resetView) view3d.setView("iso");
-    v3.info.textContent = parts.list.length === 0
-      ? "まだ3D化した部品がありません。「選択」で線などを選び、「3D化」を押してください。"
-      : `部品 ${parts.list.length}個(縮尺 1/${scale})。指1本で回す、2本で拡大・移動`;
-    renderPartList();
-  }
-
-  function renderPartList() {
-    v3.parts.replaceChildren();
-    for (const p of parts.list) {
-      const li = document.createElement("li");
-      li.className = "row-part";
-      const span = document.createElement("span");
-      span.textContent = `[${PART_KINDS[p.kind]}] ${describePart(p)}`;
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "btn small";
-      del.textContent = "削除";
-      del.addEventListener("click", () => {
-        parts.remove(p.id);
-        refreshView3d();
-      });
-      li.append(span, del);
-      v3.parts.append(li);
-    }
-    if (parts.list.length === 0) {
-      const li = document.createElement("li");
-      li.className = "note";
-      li.textContent = "部品はありません";
-      v3.parts.append(li);
-    }
-  }
-
-  async function openView3d() {
-    if (!edits) return;
-    v3.root.hidden = false;
-    v3.info.textContent = "3Dを準備しています…";
-    try {
-      view3d ??= new View3D(v3.canvas);
-      await view3d.init();
-      view3d.resize();
-      refreshView3d({ resetView: true });
-      view3d.start();
-    } catch (err) {
-      v3.info.textContent = `3Dを表示できませんでした: ${err?.message ?? err}`;
-    }
-  }
-
-  $("v3d-close").addEventListener("click", () => {
-    v3.root.hidden = true;
-    view3d?.stop();
+    const three = setup3d({
+    viewer, parts, getModel, getScale, prefs, flash, wallParams,
+    getEdits: () => edits,
+    setMode: (m) => tools.setMode(m),
+    getMode: () => tools.mode,
+    undo: undoLast,
   });
-  for (const b of v3.root.querySelectorAll("[data-v3d-view]")) b.addEventListener("click", () => view3d?.setView(b.dataset.v3dView));
-  v3.plan.addEventListener("change", () => view3d && refreshView3d());
-  v3.listBtn.addEventListener("click", () => {
-    v3.list.hidden = !v3.list.hidden;
-  });
-  window.addEventListener("resize", () => !v3.root.hidden && view3d?.resize());
 
   // ---- 保存の設定 ----
   el.exAutosave.addEventListener("change", () => {
@@ -821,6 +780,10 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     tools,
     batchPdf,
     importFigure,
+    parts,
+    three,
+    /** レイヤの表示が変わったとき: 3Dの床の図面も合わせる。 */
+    layersChanged: () => three.refresh(),
     get dirty() {
       return isDirty();
     },
@@ -833,11 +796,13 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
         storeKey = key;
         sourceBytes = bytes;
         sourceIsDxf = model.source === "dxf";
-        el.v3dBtn.disabled = false;
+        for (const b of document.querySelectorAll("[data-view-btn]")) b.disabled = false;
+        three.reset();
         snapIndex = new SnapIndex(model.entities);
         let snapTimer = 0;
         edits = new EditStore(model.entities, (e) => {
           viewer.entities = e.entities;
+          three.invalidate();
           clearTimeout(snapTimer);
           snapTimer = setTimeout(() => {
             snapIndex = new SnapIndex(e.entities); // 編集後の端点・中点に吸着する(番号を保つため、nullも含めて渡す)

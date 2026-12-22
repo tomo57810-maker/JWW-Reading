@@ -10,7 +10,7 @@ const READ_SNAP_FACTOR = 2; // 右クリック(読取点)は、指より広い�
 const TAP_MOVE_PX = 10; // 指がこれ以上動いたら、「タップ」ではなく「ドラッグ」とみなす(赤ペン以外では、離した位置を採用)
 const PEN_MIN_STEP_PX = 2;
 
-export const MODES = ["move", "select", "dim", "area", "route", "wall", "mark", "line", "rect", "circle", "arrow", "ctext", "pen", "text", "erase"];
+export const MODES = ["move", "select", "dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "pen", "text", "erase"];
 export const MEASURE_MODES = ["dim", "area", "route"]; // 「測定」にまとめるモード
 export const SHAPE_MODES = ["line", "rect", "circle", "arrow"]; // 図面に図形(線・矩形・円・矢印)を描き足すモード
 const ARROW_HEAD_MM = 3; // 矢印の頭の長さ(用紙mm)。短い矢印では、全長の半分まで
@@ -35,7 +35,7 @@ export class ToolController {
    * @param {(wall: {path: number[][], closed: boolean}) => void} [deps.onWall] 壁をなぞり終えたとき(3Dの部品にする)
    * @param {() => void} [deps.onState] モードや作図中の状態が変わったとき
    */
-  constructor({ viewer, store, getScale, getSnap, askText, askDrawText = null, askOffset = async () => null, getTextRect = () => null, objectTool = null, getDrawStyle = () => ({}), getWallParams = () => ({ height: 2700, thick: 150, z0: 0, align: "center" }), onWall = () => {}, onNotice = () => {}, onState = () => {} }) {
+  constructor({ viewer, store, getScale, getSnap, askText, askDrawText = null, askOffset = async () => null, getTextRect = () => null, objectTool = null, getDrawStyle = () => ({}), getWallParams = () => ({ height: 2700, thick: 150, z0: 0, align: "center" }), onWall = () => {}, onTapWall = null, onTapPipe = null, onNotice = () => {}, onState = () => {} }) {
     this.viewer = viewer;
     this.store = store;
     this.getScale = getScale;
@@ -45,6 +45,9 @@ export class ToolController {
     this.onNotice = onNotice;
     this.getWallParams = getWallParams;
     this.onWall = onWall;
+    this.onTapWall = onTapWall; // 「壁3D」のタップ: (点(用紙mm), 許す距離(用紙mm)) => void
+    this.onTapPipe = onTapPipe; // 「配管3D」のタップ
+    this.wallTrace = !onTapWall; // 壁3Dで、なぞって描くか(false なら、タップで壁を起こす)
     this.askOffset = askOffset;
     this.getTextRect = getTextRect;
     this.objectTool = objectTool; // 図面の図形そのものを編集するツール(「選択」モードで、注釈より下の図形を扱う)
@@ -103,9 +106,14 @@ export class ToolController {
     return true;
   }
 
+  /** タップした壁・配管を、3Dの部品にするモードか(点は置かない)。 */
+  get tapsPart() {
+    return this.mode === "pipe" || (this.mode === "wall" && !this.wallTrace);
+  }
+
   /** 指で点を置くモードか(測定・作図)。2本指の操作の前後の、うっかりタップを防ぐ処理の対象。 */
   get placesPoints() {
-    return ["dim", "area", "route", "wall", "mark", "line", "rect", "circle", "arrow", "ctext", "erase"].includes(this.mode);
+    return ["dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "erase"].includes(this.mode);
   }
 
   /** 2本目の指が触れたとき: 書きかけの赤ペンの線や、注釈の移動だけをやめる。点を置いた作図中の線は残す。 */
@@ -324,12 +332,13 @@ export class ToolController {
   }
 
   hover(point) {
-    if (this.mode === "select") return;
+    if (this.mode === "select" || this.tapsPart) return;
     this.snap = this.#nearEndpoint(point);
     if (this.draft) this.draft.cursor = this.snap ?? point.world;
   }
 
   #nearEndpoint(point) {
+    if (this.tapsPart) return null;
     if (point.free) return null; // 自由点は吸着しないので、印も出さない
     const index = this.getSnap();
     return index?.nearest(point.world, (point.read ? SNAP_PX * READ_SNAP_FACTOR : SNAP_PX) / this.viewer.view.s) ?? null;
@@ -498,6 +507,15 @@ export class ToolController {
       // 属性取得の待ち: 図形をタップしたら属性を取る(線や文字は、置かない)
       this.snap = null;
       if (moved <= TAP_MOVE_PX * 2) this.#pickAttr(point);
+      this.onState();
+      this.viewer.redraw();
+      return;
+    }
+    if (this.tapsPart) {
+      // タップした壁・配管を、3Dの部品にする(もう一度タップすると外す)
+      this.snap = null;
+      const fn = this.mode === "pipe" ? this.onTapPipe : this.onTapWall;
+      if (moved <= TAP_MOVE_PX) await fn?.(point.world, SNAP_PX / this.viewer.view.s);
       this.onState();
       this.viewer.redraw();
       return;

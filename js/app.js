@@ -29,6 +29,7 @@ const layerPanel = new LayerPanel({
   showEmpty: els.showEmpty,
   onChange: (hidden) => {
     viewer.setHiddenLayers(hidden);
+    toolkit.layersChanged();
     scheduleViewSave();
     layerBar.refresh();
   },

@@ -234,10 +234,11 @@ export class Viewer {
         case "SOLID": {
           // DXFのSOLIDは頂点の順が 1,2,4,3 で四角形になる
           const p = fillOf(e);
-          p.moveTo(e.x1, e.y1);
-          p.lineTo(e.x2, e.y2);
-          p.lineTo(e.x4, e.y4);
-          p.lineTo(e.x3, e.y3);
+          // 同じ色の塗りは1つの形にまとめて塗る。右回りと左回りが重なると打ち消し合って抜けるので、左回りにそろえる
+          const q = [[e.x1, e.y1], [e.x2, e.y2], [e.x4, e.y4], [e.x3, e.y3]];
+          if (q.reduce((n, a, i) => n + a[0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * a[1], 0) < 0) q.reverse();
+          p.moveTo(...q[0]);
+          for (let i = 1; i < 4; i++) p.lineTo(...q[i]);
           p.closePath();
           break;
         }
@@ -417,7 +418,7 @@ export class Viewer {
         this.swipe = ev.pointerType === "touch" ? { x: p.x, y: p.y, t: now } : null;
         this.tool.down(toolPoint(p));
         this.#schedule();
-        if (ev.pointerType !== "mouse" && placing()) {
+        if (ev.pointerType !== "mouse" && placing() && !this.tool.tapsPart) {
           // 指の長押しは、自由点(吸着しない)。Jw_cadの左クリックにあたる
           clearLongPress();
           const id = ev.pointerId;

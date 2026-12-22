@@ -1,0 +1,164 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { recognizeWalls } from "../js/wall-recognize.js";
+import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
+import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
+import { ToolController } from "../js/tools.js";
+import { AnnotationStore } from "../js/annotations.js";
+
+// 縮尺1/100: 用紙1mm=実寸100mm
+const L = (x1, y1, x2, y2, layer = "壁", color = 7) => ({ type: "LINE", layer, color, line_type: "CONTINUOUS", x1, y1, x2, y2 });
+/** 4つの辺を、厚み1.5mm(実寸150mm)の2本線で囲んだ部屋(内のり x0..x1, y0..y1)。gap: 下の壁の開口 [a,b] */
+function room(x0, y0, x1, y1, gap, layer = "壁") {
+  const t = 1.5, o = [];
+  const h = (a, b, y) => o.push(L(a, y, b, y, layer));
+  h(x0 - t, x1 + t, y1 + t); h(x0, x1, y1);
+  if (gap) for (const y of [y0, y0 - t]) { h(y === y0 ? x0 : x0 - t, gap[0], y); h(gap[1], y === y0 ? x1 : x1 + t, y); }
+  else { h(x0, x1, y0); h(x0 - t, x1 + t, y0 - t); }
+  if (gap) for (const x of gap) o.push(L(x, y0 - t, x, y0, layer));
+  o.push(L(x0, y0, x0, y1, layer), L(x0 - t, y0 - t, x0 - t, y1 + t, layer), L(x1, y0, x1, y1, layer), L(x1 + t, y0 - t, x1 + t, y1 + t, layer));
+  return o;
+}
+
+test("壁の読み取り: 2本線で囲んだ部屋は4枚の壁になり、厚みは実寸、角はすき間なくつながる", () => {
+  const r = recognizeWalls(room(0, 0, 60, 40), { scale: 100 });
+  assert.equal(r.walls.length, 4);
+  assert.ok(r.walls.every((w) => Math.abs(w.thick - 150) < 1));
+  const bottom = r.walls.find((w) => Math.abs(w.y1 + 0.75) < 0.01 && Math.abs(w.y2 + 0.75) < 0.01);
+  assert.ok(Math.abs(Math.min(bottom.x1, bottom.x2) + 1.5) < 0.05 && Math.abs(Math.max(bottom.x1, bottom.x2) - 61.5) < 0.05); // 外側の面まで
+});
+
+test("壁の読み取り: 切れ目に扉の線があれば扉、なければ通り抜け。家具・階段・寸法のレイヤは壁にしない", () => {
+  const base = room(0, 0, 60, 40, [20, 29]);
+  const open = recognizeWalls(base, { scale: 100 }).walls.flatMap((w) => w.openings);
+  assert.deepEqual(open.map((o) => [o.type, Math.round((o.b - o.a) / 10) * 10]), [["open", 900]]);
+  const door = recognizeWalls([...base, L(20, 0, 20, 9, "建具")], { scale: 100 }).walls.flatMap((w) => w.openings);
+  assert.deepEqual(door.map((o) => o.type), ["door"]);
+  const stairs = Array.from({ length: 12 }, (_, i) => L(40, 5 + i * 2.7, 52, 5 + i * 2.7, "階段"));
+  const desk = [L(5, 20, 17, 20, "家具"), L(5, 27, 17, 27, "家具"), L(5, 20, 5, 27, "家具"), L(17, 20, 17, 27, "家具")];
+  assert.equal(recognizeWalls([...base, ...stairs, ...desk], { scale: 100 }).walls.length, 4);
+});
+
+test("壁の読み取り: レイヤ名が当てにならなくても、線の並び方で見つける。何重もの線は、外側の面で1枚にする", () => {
+  const walls = [...room(0, 0, 200, 60, null, "油管"), ...room(0.3, 0.3, 199.7, 59.7, null, "点線")];
+  const names = new Map([["油管", "油管"], ["点線", "点線"]]);
+  const r = recognizeWalls(walls, { scale: 100, names });
+  assert.equal(r.walls.length, 4);
+  assert.ok(r.walls.every((w) => w.thick >= 150 && w.thick <= 185));
+});
+
+test("柱の読み取り: 四角の対角線の×を柱にする。「PS」と書かれた四角は除く", () => {
+  const X = (x, y, s) => [L(x, y, x + s, y + s, "柱"), L(x, y + s, x + s, y, "柱")];
+  const ents = [...room(0, 0, 60, 40), ...X(-5, -5, 9), ...X(56, 36, 9), ...X(20, 10, 9), { type: "TEXT", layer: "文字", x: 23, y: 14, end_x: 26, end_y: 14, height: 3, content: "PS" }];
+  assert.equal(recognizeWalls(ents, { scale: 100 }).columns.length, 2);
+});
+
+test("配管の読み取り: 分解された一点鎖線と、文字の切れ目をつなぎ、T字と立管を見つける", () => {
+  const W = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "給水", 150);
+  const ents = [
+    W(0, 0, 10, 0), W(11, 0, 11.6, 0), W(12.6, 0, 30, 0), // 一点鎖線
+    { type: "TEXT", layer: "文字", x: 31, y: -1, end_x: 34, end_y: -1, height: 2.5, content: "W" }, W(36, 0, 60, 0), // 文字の所の切れ目
+    W(40, 0, 40, 20), W(39, 5, 41, 5), // 枝と、継手の短い線
+    { type: "CIRCLE", layer: "給水", color: 150, center_x: 40, center_y: 20.75, radius: 0.75 },
+  ];
+  const { nets } = recognizePipes(ents, { scale: 100 });
+  assert.equal(nets.length, 1);
+  const n = nets[0];
+  assert.equal(n.system.key, "water");
+  assert.equal(n.edges.length, 3); // 左・右・枝
+  assert.equal(n.risers.length, 1);
+  assert.ok(Math.abs(n.len - (6000 + 2075)) < 30);
+});
+
+test("配管の口径: 引出線の下線が横切る順に、左から読む。折れた引出線は、遠いほうから読む", () => {
+  const pipe = (x, layer, c) => L(x, 0, x, 60, layer, c);
+  const T = (x, y, content, w) => ({ type: "TEXT", layer: "引出", x, y, end_x: x + w, end_y: y, height: 3, content });
+  const ents = [pipe(30, "通気", 134), pipe(34, "給水", 150), pipe(38, "汚水", 212), T(5, 30.5, "50、32、75", 16), L(5, 30, 38, 30, "引出")];
+  const size = (r, key) => r.nets.find((n) => n.system.key === key).edges[0][2];
+  const a = recognizePipes(ents, { scale: 100 });
+  assert.deepEqual([size(a, "vent"), size(a, "water"), size(a, "soil")], [50, 32, 75]);
+  const H = (y, layer, c) => L(0, y, 80, y, layer, c);
+  const b = recognizePipes([H(20, "汚水", 212), H(24, "給水", 150), T(12, 5.5, "25、65", 10), L(10, 5, 24, 5, "引出"), L(10, 5, 10, 24, "引出")], { scale: 100 });
+  assert.deepEqual([size(b, "water"), size(b, "soil")], [25, 65]);
+});
+
+test("配管: 系統の見分けと外径。勾配は、下流の点から、つながりに沿って上がる", () => {
+  assert.equal(systemOf("雑排水管").key, "waste");
+  assert.equal(systemOf("給水管(上水)").key, "water");
+  assert.equal(systemOf("立上・立下線"), null);
+  assert.equal(odOf(100), 114.3);
+  const net = { nodes: [[0, 0], [50, 0], [50, 30]], edges: [[0, 1, 100], [1, 2, 100]] };
+  assert.deepEqual(slopeHeights(net, 100, { x: 0, y: 0 }, 100), [0, 50, 80]);
+});
+
+const wall = (o = {}) => ({ id: "w", kind: "wall", ids: [], seg: [0, 0, 40, 0], thick: 100, openings: [{ a: 1000, b: 2000, type: "door" }], z0: 0, h: 2700, doorTop: 2000, ...o });
+
+test("3D: 自動の壁は、扉の所をあけて、上に垂れ壁を残す。窓は腰壁も残す", () => {
+  const inside = (q, x) => Math.min(...q.c.map((p) => p[0])) < x && Math.max(...q.c.map((p) => p[0])) > x;
+  const low = (sc, x) => sc.quads.filter((q) => !q.mat && inside(q, x) && Math.min(...q.c.map((p) => p[1])) < 0.01);
+  const a = buildScene([wall()], [], { scale: 100 });
+  assert.equal(low(a, 1.5).length, 0); // 扉の所の床には、壁がない
+  assert.ok(low(a, 3).length > 0);
+  assert.equal(a.quads.filter((q) => q.mat === "door").length, 1);
+  assert.ok(Math.abs(Math.max(...a.quads.flatMap((q) => q.c.map((p) => p[1]))) - 2.7) < 1e-9);
+  const b = buildScene([wall({ openings: [{ a: 1000, b: 2000, type: "window" }], sill: 900, windowTop: 2000 })], [], { scale: 100 });
+  assert.ok(low(b, 1.5).length > 0);
+  assert.equal(b.quads.filter((q) => q.mat === "glass").length, 1);
+});
+
+test("3D: 重なる壁のつなぎ目には、輪郭線を出さない", () => {
+  const across = { ...wall({ openings: [] }), id: "b", seg: [20, -10, 20, 0.5] }; // T字: 向こう側の面まで
+  const sc = buildScene([wall({ openings: [] }), across], [], { scale: 100 });
+  const upright = sc.lines.filter(([p, q]) => Math.abs(p[0] - q[0]) < 1e-9 && Math.abs(p[2] - q[2]) < 1e-9);
+  assert.equal(upright.length, 6); // 4つの角 + 枝の先の2つの角。つなぎ目の2本は出さない
+});
+
+test("3D: 配管の網は、曲がりをエルボでつなぎ、立管を立ち上げる", () => {
+  const part = { id: "p", kind: "pipe", ids: [], nodes: [[0, 0], [20, 0], [20, 20]], edges: [[0, 1, 50], [1, 2, 50]], risers: [[2, 50]], z0: -500, risersTo: 100, label: "汚水" };
+  assert.ok(isValidPart(part));
+  const sc = buildScene([part], [], { scale: 100 });
+  assert.equal(sc.tubes.length, 5); // 直管2 + 立管1 + エルボ2
+  assert.ok(sc.tubes.every((t) => t.pts.flat().every(Number.isFinite)));
+  assert.ok(Math.abs(Math.max(...sc.tubes.flatMap((t) => t.pts.map((p) => p[1]))) - 0.1) < 1e-9);
+  assert.match(describePart(part), /汚水.*50A/);
+  assert.equal(isValidPart({ ...part, edges: [[0, 9, 50]] }), false); // ない節点
+  assert.equal(isValidPart(wall({ openings: null })), false);
+});
+
+test("部品の一覧: まとめて足す・置き換える・変える・消すが、それぞれ1回で戻る", () => {
+  const s = new PartStore();
+  let n = 0;
+  s.onAdd = () => (n += 1);
+  s.addMany([wall({ auto: true }), wall({ auto: true })]);
+  s.add(wall());
+  s.addMany([wall({ auto: true })], { replace: (p) => p.auto });
+  assert.equal(s.list.length, 2);
+  s.update((p) => p.auto, { h: 3000 });
+  assert.deepEqual(s.list.map((p) => p.h), [2700, 3000]);
+  assert.equal(s.removeWhere((p) => p.auto), 1);
+  assert.equal(n, 5);
+  s.undo(); s.undo();
+  assert.deepEqual(s.list.map((p) => p.h), [2700, 2700]);
+  s.undo();
+  assert.equal(s.list.length, 3);
+  s.undo(); s.undo();
+  assert.equal(s.list.length, 0);
+  assert.equal(s.undo(), false);
+});
+
+test("壁3D・配管3Dのタップ: 点は置かず、タップした所を渡す。ドラッグでは動かない", async () => {
+  const viewer = { view: { s: 1, tx: 0, ty: 0 }, redraw() {} }, got = [];
+  const tc = new ToolController({ viewer, store: new AnnotationStore(), getScale: () => 100, getSnap: () => null, askText: async () => "", onTapWall: (p) => got.push(["壁", p.x]), onTapPipe: (p) => got.push(["管", p.x]) });
+  const pt = (x) => ({ sx: x, sy: 0, world: { x, y: 0 } });
+  const drag = async (a, b) => { tc.down(pt(a)); await tc.up(pt(b)); };
+  tc.setMode("wall");
+  await drag(5, 5); await drag(5, 50);
+  tc.setMode("pipe");
+  await drag(7, 7);
+  assert.deepEqual(got, [["壁", 5], ["管", 7]]);
+  assert.equal(tc.draft, null);
+  tc.setMode("wall");
+  tc.wallTrace = true;
+  await drag(1, 1); await drag(30, 30);
+  assert.equal(tc.draft.item.points.length, 2); // 「なぞる」は、これまでどおり
+});
