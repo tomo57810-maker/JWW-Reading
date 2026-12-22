@@ -107,7 +107,11 @@ export function buildLayerGroups(dxfLayers, header, entities) {
 
 /** ezjwwの変換結果を、画面表示用のモデルにまとめる。header はezjwwの readHeader の結果。 */
 export function buildModel(dxf, header = null) {
-  const entities = dxf.entities ?? [];
+  let entities = dxf.entities ?? [];
+  // JWW・JWC(header あり)の塗りは、頂点が周回の順(1→2→3→4)で来る。画面・DXF書き出しは DXF の順(1,2,4,3)なので、3と4を入れ替える(そのままだと、四角が蝶ネクタイに欠ける)
+  if (header) {
+    entities = entities.map((e) => (e.type === "SOLID" ? { ...e, x3: e.x4, y3: e.y4, x4: e.x3, y4: e.y3 } : e));
+  }
   const typeCounts = new Map();
   for (const e of entities) typeCounts.set(e.type, (typeCounts.get(e.type) ?? 0) + 1);
   const groups = buildLayerGroups(dxf.layers ?? [], header, entities);

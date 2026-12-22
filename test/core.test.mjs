@@ -305,3 +305,12 @@ test("壁の自動検出: 斜めの壁や、芯をはさんで3本(厚み150mm�
   const triple = [L(0, 0, 50, 0), L(0, 1.5, 50, 1.5), L(0, 3, 50, 3), null];
   assert.deepEqual(detectWalls(triple, { scale: 100 }).ids, [0, 1, 2]);
 });
+
+test("JWWの塗り(周回の順の4頂点)は、DXFの順(1,2,4,3)に直して、蝶ネクタイにならない。DXFはそのまま", async () => {
+  const { buildModel } = await import("../js/drawing.js");
+  const solid = { type: "SOLID", layer: "0", color: 1, line_type: "CONTINUOUS", x1: 0, y1: 0, x2: 10, y2: 0, x3: 10, y3: 5, x4: 0, y4: 5 };
+  const jww = buildModel({ entities: [solid], layers: [] }, { layer_groups: [] }).entities[0];
+  assert.deepEqual([jww.x3, jww.y3, jww.x4, jww.y4], [0, 5, 10, 5]);
+  const dxf = buildModel({ entities: [solid], layers: [] }, null).entities[0];
+  assert.deepEqual([dxf.x3, dxf.y3, dxf.x4, dxf.y4], [10, 5, 0, 5]);
+});
