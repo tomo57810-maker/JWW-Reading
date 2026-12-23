@@ -11,6 +11,7 @@ import { batchToPdf } from "./batch-pdf.js";
 import { prepareFigure } from "./figure-import.js";
 import { buildDxf } from "./dxf-export.js";
 import { PartStore, isPartSource } from "./parts3d.js";
+import { askColor, colorSummary } from "./color-dialog.js";
 import { setup3d } from "./app-3d.js";
 import { detectWalls } from "./wall-detect.js";
 import { readDxfText } from "../vendor/ezjww.mjs";
@@ -22,7 +23,7 @@ const el0 = (sel) => document.querySelector(sel);
 const HINTS = {
   move: "画面: 指1本・ドラッグで動かす / 2本指・ホイールで拡大縮小",
   mark: "基準点: 基準にする点を指示 → 距離(実寸mm)を入力",
-  select: "範囲: 囲む(ドラッグ)・タップで図形を選ぶ → ドラッグで移動、角で拡大、○で回転、「複写」「消去」",
+  select: "範囲: 囲むか、タップで選ぶ",
   dim: "測定(寸法): 2点を指示",
   area: "測定(面積): 角を順に指示 →「完了」",
   route: "測定(ルート): 経路を順に指示 →「完了」",
@@ -69,7 +70,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     bar: $("tools"), ctrl: $("ctrl"), scale: $("scale"), hint: $("tool-hint"),
     base: $("t-base"), stretch: $("t-stretch"), num: $("t-num"), shapeNum: $("t-shape-num"), save: $("t-save"),
     off: $("off"), offTitle: $("off-title"), offHint: $("off-hint"), offDx: $("off-dx"), offDy: $("off-dy"), offDxLabel: $("off-dx-label"), offDyRow: $("off-dy-row"),
-    add: $("t-add"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
+    add: $("t-add"), color: $("t-color"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
     done: $("t-done"), cancel: $("t-cancel"), copy: $("t-copy"), edit: $("t-edit"), del: $("t-del"), undo: $("t-undo"), exportBtn: $("t-export"),
     txt: $("txt"), txtInput: $("txt-input"), txtTitle: $("txt-title"), txtSizeRow: $("txt-size-row"), txtSize: $("txt-size"), resume: $("resume"),
     opts: $("opts"), mOpts: $("m-opts"), aOpts: $("a-opts"), wTrace: $("w-trace"), wHow: $("w-how"), pOpts: $("p-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
@@ -335,13 +336,14 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     const busy = obj && (objectTool.baseMove || objectTool.stretch); // 基点移動・伸縮の途中
     el.add.hidden = !obj || Boolean(busy);
     el.autoWall.hidden = !obj || Boolean(busy);
+    el.color.hidden = !obj || Boolean(busy);
     el.add.setAttribute("aria-pressed", String(objectTool.additive));
     for (const b of [el.rl, el.rr, el.big, el.small, el.base, el.stretch]) b.hidden = !objSel || Boolean(busy);
     el.to3d.hidden = !objSel || Boolean(busy);
     if (objSel && !busy) {
       el.copy.hidden = false;
       el.del.hidden = false;
-      el.hint.textContent = flashText || `${objectTool.selection.length}個を選択中`;
+      el.hint.textContent = flashText || `${objectTool.selection.length}個を選択中${objectTool.selection.length <= 200 ? `(${colorSummary(edits.entities, objectTool.selection)})` : ""}`;
     }
     if (busy) {
       el.copy.hidden = true;
@@ -405,6 +407,12 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   el.add.addEventListener("click", () => {
     objectTool.additive = !objectTool.additive;
     syncUi();
+  });
+  el.color.addEventListener("click", async () => {
+    const ids = objectTool.colorScope();
+    if (!ids.length) return flash("表示中の図形がありません。レイヤを表示してください");
+    const r = await askColor({ entities: edits.entities, ids, selected: objectTool.hasSelection, dark: viewer.dark });
+    if (r) objectTool.recolor(r.ids, r.to);
   });
   el.rl.addEventListener("click", () => objectTool.rotateBy(90));
   el.rr.addEventListener("click", () => objectTool.rotateBy(-90));

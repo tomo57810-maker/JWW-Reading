@@ -404,3 +404,4 @@ body[data-view="3d"] .ctrl { display: none; }
 .wall-opts input, .wall-opts select { min-height: 36px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
 .wall-opts input { width: 5em; }
 .tool-row .btn.small { flex: none; white-space: nowrap; }
+.clr-to { min-width: 5.6em; color: var(--text); white-space: nowrap; }

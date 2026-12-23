@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { colorTable, colorTargets, colorSummary } from "../js/color-dialog.js";
+import { aciName } from "../js/aci.js";
 import assert from "node:assert/strict";
 import { applyToPoint, transformEntity, stretchEntity, entityBounds, pickEntity, pickInRect, distanceToEntity, EditStore, unionBounds } from "../js/edits.js";
 
@@ -133,4 +135,28 @@ test("描き足し: 図形を末尾に足し、取り消し・保存・復元で
   s.undo();
   assert.equal(s.entities.length, 1);
   assert.equal(base.length, 1); // 原本は不変
+});
+
+test("色: 色ごとの内訳・対象の絞り込み・記録・取り消し・読み直し(原本は変えない)", () => {
+  const base = [
+    { type: "LINE", color: 4, x1: 0, y1: 0, x2: 1, y2: 0 }, { type: "LINE", color: 4, x1: 0, y1: 1, x2: 1, y2: 1 },
+    { type: "TEXT", color: 150, x: 0, y: 0, content: "a" }, { type: "SOLID", color: 4, x1: 0, y1: 0, x2: 1, y2: 0, x3: 0, y3: 1, x4: 1, y4: 1 },
+    { type: "LINE", color: 7, x1: 0, y1: 2, x2: 1, y2: 2 },
+  ];
+  const ids = base.map((_, i) => i);
+  assert.deepEqual(colorTable(base, ids).map((r) => [r.color, r.line, r.text, r.fill]), [[4, 2, 0, 1], [150, 0, 1, 0], [7, 1, 0, 0]]);
+  const list = colorTargets(base, ids, { from: new Set([4, 150, 7]), kinds: new Set(["line", "text"]), to: 7 });
+  assert.deepEqual(list, [0, 1, 2]); // 塗りと、もう黒のものは除く
+  assert.equal(colorSummary(base, [0, 1]), "線: 水色");
+  const s = new EditStore(base);
+  s.add({ type: "color", ids: list, color: 7 });
+  assert.deepEqual(s.entities.map((e) => e.color), [7, 7, 7, 4, 7]);
+  assert.equal(base[0].color, 4);
+  const again = new EditStore(base);
+  assert.equal(again.load(JSON.parse(JSON.stringify(s.toJSON()))).ok, true);
+  assert.deepEqual(again.entities.map((e) => e.color), [7, 7, 7, 4, 7]);
+  s.undo();
+  assert.deepEqual(s.entities.map((e) => e.color), [4, 4, 150, 4, 7]);
+  assert.equal(aciName(150), "青");
+  assert.match(aciName(30), /オレンジ/);
 });

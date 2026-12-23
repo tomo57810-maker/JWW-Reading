@@ -63,6 +63,7 @@
       <span id="tool-hint" class="hint"></span>
       <button id="t-shape-num" class="btn small" type="button" hidden>数値</button>
       <button id="t-add" class="btn small" type="button" aria-pressed="false" hidden>追加選択</button>
+      <button id="t-color" class="btn small" type="button" hidden title="線・文字の色を確かめる・変える">色</button>
       <button id="t-autowall" class="btn small" type="button" hidden>壁を自動選択</button>
       <button id="t-base" class="btn small" type="button" hidden>基点移動</button>
       <button id="t-stretch" class="btn small" type="button" hidden>伸縮</button>
@@ -272,6 +273,26 @@
       <div class="row">
         <button class="btn" value="cancel" formnovalidate>やめる</button>
         <button id="pa-ok" class="btn primary" value="ok">起こす</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clr" class="od">
+    <form method="dialog" class="od-body">
+      <strong>線・文字の色</strong>
+      <p id="clr-msg" class="note"></p>
+      <div id="clr-rows" class="pick-list"></div>
+      <button id="clr-all" class="btn small" type="button">印を全部付ける・外す</button>
+      <div class="pair" role="group" aria-label="変える種類">
+        <label class="opt"><input id="clr-line" type="checkbox" checked> 線</label>
+        <label class="opt"><input id="clr-text" type="checkbox" checked> 文字</label>
+        <label class="opt"><input id="clr-fill" type="checkbox"> 塗りつぶし</label>
+      </div>
+      <p class="note">印を付けた色を、次の色に変える</p>
+      <div id="clr-to" class="pair" role="radiogroup" aria-label="変えたあとの色"></div>
+      <div class="row">
+        <button class="btn" value="cancel" formnovalidate>やめる</button>
+        <button id="clr-ok" class="btn primary" value="ok">変える</button>
       </div>
     </form>
   </dialog>

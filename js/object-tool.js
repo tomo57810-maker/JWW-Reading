@@ -450,6 +450,21 @@ export class ObjectTool {
     this.onState();
   }
 
+  /** 色を変える対象: 選んでいればその図形、選んでいなければ、表示中の図形すべて。 */
+  colorScope() {
+    if (this.hasSelection) return [...this.selection];
+    const out = [];
+    this.edits.entities.forEach((e, i) => e && this.#visible(e) && out.push(i));
+    return out;
+  }
+
+  /** 図形の色(ACI番号)を変える。選んだ状態は、そのまま残す。 */
+  recolor(ids, color) {
+    this.edits.add({ type: "color", ids, color });
+    this.viewer.setEntities(this.edits.entities);
+    this.refresh();
+  }
+
   delete() {
     if (!this.hasSelection) return;
     this.edits.add({ type: "delete", ids: [...this.selection] });

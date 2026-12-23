@@ -218,6 +218,7 @@ export function pickInRect(entities, rect, isVisible = () => true) {
  *   { type: "xform", ids: [...], xf }  図形を相似変換する
  *   { type: "stretch", ids: [...], win: {x0,y0,x1,y1}, dx, dy }  窓の中の点だけを動かす(伸縮)
  *   { type: "add", entities: [...], newIds: [...] }  新しい図形(線・矩形・円など)を、末尾に描き足す
+ *   { type: "color", ids: [...], color }  図形の色(ACI番号)を変える
  *   { type: "delete", ids: [...] }     図形を消す
  *   { type: "copy", ids: [...], xf, newIds: [...] }  変換した複製を、末尾に追加する
  */
@@ -241,6 +242,9 @@ export class EditStore {
         break;
       case "stretch":
         for (const id of op.ids) if (this.entities[id]) this.entities[id] = stretchEntity(this.entities[id], op.win, op.dx, op.dy);
+        break;
+      case "color":
+        for (const id of op.ids) if (this.entities[id]) this.entities[id] = { ...this.entities[id], color: op.color };
         break;
       case "add":
         op.newIds.forEach((nid, k) => {
@@ -308,9 +312,10 @@ export class EditStore {
       return { ok: false, reason: "図形の数が一致しません" };
     }
     for (const op of data.ops) {
-      if (!["xform", "delete", "copy", "stretch", "add"].includes(op?.type) || !Array.isArray(op.ids)) continue;
+      if (!["xform", "delete", "copy", "stretch", "add", "color"].includes(op?.type) || !Array.isArray(op.ids)) continue;
       if (op.type === "add" && !(Array.isArray(op.entities) && Array.isArray(op.newIds) && op.newIds.length === op.entities.length && op.newIds.every((n) => Number.isInteger(n) && n >= this.entities.length))) continue;
       if ((op.type === "xform" || op.type === "copy") && !(op.xf && Number.isFinite(op.xf.s) && Number.isFinite(op.xf.theta))) continue;
+      if (op.type === "color" && !(Number.isInteger(op.color) && op.color >= 0 && op.color < 256)) continue;
       if (op.type === "stretch" && !(op.win && [op.win.x0, op.win.y0, op.win.x1, op.win.y1, op.dx, op.dy].every(Number.isFinite))) continue;
       this.ops.push(op);
       this.#apply(op);
