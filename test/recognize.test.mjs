@@ -4,6 +4,8 @@ import { recognizeWalls } from "../js/wall-recognize.js";
 import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
+import { followers, inverseXf, movePart } from "../js/parts-follow.js";
+import { transformEntity } from "../js/edits.js";
 import { AnnotationStore } from "../js/annotations.js";
 
 // 縮尺1/100: 用紙1mm=実寸100mm
@@ -161,4 +163,18 @@ test("壁3D・配管3Dのタップ: 点は置かず、タップした所を渡�
   tc.wallTrace = true;
   await drag(1, 1); await drag(30, 30);
   assert.equal(tc.draft.item.points.length, 2); // 「なぞる」は、これまでどおり
+});
+
+test("3D部品の追従: 図形を動かすと、その線から起こした壁だけが動き、逆の変換で元の値に戻る", () => {
+  const a = room(0, 0, 60, 40, [20, 29]), b = room(100, 0, 160, 40);
+  const mk = (ents, n) => recognizeWalls(ents, { scale: 100 }).walls.map((w, i) => ({ id: n + i, kind: "wall", seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, z0: 0, h: 2700 }));
+  const A = mk(a, "a"), B = mk(b, "b"), all = [...A, ...B];
+  assert.deepEqual(followers(all, a, 100), A.map((p) => p.id));
+  const xf = { cx: 30, cy: 20, dx: -13.27, dy: 17.61, theta: Math.PI / 2, s: 1 };
+  const moved = A.map((p) => movePart(p, xf)), lines = a.map((e) => transformEntity(e, xf));
+  assert.deepEqual(followers([...moved, ...B], lines, 100), A.map((p) => p.id)); // 動いた先でも、線の上にある
+  assert.deepEqual(followers(A, lines, 100), []); // 図形だけが動いた壁は、つかない
+  moved.map((p) => movePart(p, inverseXf(xf))).forEach((p, i) => assert.deepEqual(p.seg, A[i].seg));
+  const big = movePart(A[0], { ...xf, theta: 0, s: 2 });
+  assert.equal(big.thick, A[0].thick * 2);
 });

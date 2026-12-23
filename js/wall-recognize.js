@@ -328,7 +328,7 @@ function touches(A, B, tol) {
 }
 
 /** 近くのものを、すばやく探すための格子。 */
-class Grid {
+export class Grid {
   constructor(cell = 1500) {
     this.cell = cell;
     this.map = new Map();

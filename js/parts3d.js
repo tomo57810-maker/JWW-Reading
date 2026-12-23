@@ -69,6 +69,14 @@ export class PartStore {
     return true;
   }
 
+  /** 図形の移動についていく部品を動かす。図形の操作の一部なので、「戻す」の控えは取らない(図形のほうの取り消しで、逆に動かす)。 */
+  follow(ids, move) {
+    const set = new Set(ids);
+    if (!this.list.some((p) => set.has(p.id))) return;
+    this.list = this.list.map((p) => (set.has(p.id) ? move(p) : p));
+    this.onChange();
+  }
+
   /** 直前の操作(足す・消す・変える)を取り消す。 */
   undo() {
     if (this.past.length === 0) {

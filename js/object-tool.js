@@ -21,13 +21,15 @@ export class ObjectTool {
    * @param {(title: string, hint?: string) => Promise<{dx:number, dy:number} | null>} [deps.askOffset] 横・縦の移動量(実寸mm)を入力してもらう
    * @param {() => void} [deps.onState]
    */
-  constructor({ viewer, edits, getSnap = () => null, getScale = () => 100, askOffset = async () => null, onState = () => {} }) {
+  constructor({ viewer, edits, getSnap = () => null, getScale = () => 100, askOffset = async () => null, onState = () => {}, onMove = () => [], onUnmove = () => {} }) {
     this.viewer = viewer;
     this.edits = edits;
     this.getSnap = getSnap;
     this.getScale = getScale;
     this.askOffset = askOffset;
     this.onState = onState;
+    this.onMove = onMove; // 図形を動かす直前: 一緒に動かした3D部品の番号を返す (ids, xf) => string[]
+    this.onUnmove = onUnmove; // 図形の移動を取り消す直前 (op) => void
     this.snapHit = null; // いま吸着している点(表示用)
     this.baseMove = null; // 基点移動: { stage: "base"|"dest", base }
     this.stretch = null; // 伸縮: { stage: "window"|"offset", win, dx, dy }
@@ -40,6 +42,14 @@ export class ObjectTool {
 
   get hasSelection() {
     return this.selection.length > 0;
+  }
+
+  /** 表示中の図形の、ほとんど(半分より多く)を選んでいるか。払う操作で、図面全体が動いてしまうのを防ぐために使う。 */
+  get bulkSelected() {
+    if (this.selection.length < 200) return false;
+    let n = 0;
+    for (const e of this.edits.entities) if (e && this.#visible(e)) n += 1;
+    return this.selection.length > n / 2;
   }
 
   #visible = (e) => !this.viewer.hiddenLayers.has(e.layer);
@@ -313,7 +323,8 @@ export class ObjectTool {
 
   #commit(op) {
     const ids = [...this.selection];
-    this.edits.add({ ...op, ids });
+    const partIds = op.type === "xform" ? this.onMove(ids, op.xf) : [];
+    this.edits.add({ ...op, ids, ...(partIds.length ? { partIds } : {}) });
     this.xf = null;
     this.viewer.entities = this.edits.entities; // 描き直しは、select() の中で1回だけ行う
     this.select(ids);
@@ -485,6 +496,8 @@ export class ObjectTool {
 
   /** 直前の編集を取り消す。取り消せたら true。 */
   undo() {
+    const last = this.edits.ops.at(-1);
+    if (last?.type === "xform") this.onUnmove(last);
     if (!this.edits.undo()) return false;
     this.refresh();
     return true;

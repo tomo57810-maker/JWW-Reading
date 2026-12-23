@@ -56,6 +56,7 @@ export class Viewer {
     if (!s || !this.tool || this.pointers.size > 1 || now - this.multiAt < MULTI_TOUCH_GUARD_MS) return false;
     const dx = p.x - s.x, dy = p.y - s.y;
     if (now - s.t > SWIPE_BACK_MS || dx > -SWIPE_BACK_MIN_PX || Math.abs(dy) > Math.abs(dx) * 0.6) return false;
+    if (this.tool.mode === "select" && this.tool.objectTool?.bulkSelected) return true; // 図面のほとんどを選んだままの払いは、移動ではなく「画面」に戻る操作
     if (["select", "pen"].includes(this.tool.mode)) return s.x > this.#cssSize().width * 0.7;
     return true;
   }

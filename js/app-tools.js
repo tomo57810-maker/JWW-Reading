@@ -11,6 +11,7 @@ import { batchToPdf } from "./batch-pdf.js";
 import { prepareFigure } from "./figure-import.js";
 import { buildDxf } from "./dxf-export.js";
 import { PartStore, isPartSource } from "./parts3d.js";
+import { followers, inverseXf, movePart } from "./parts-follow.js";
 import { askColor, colorSummary } from "./color-dialog.js";
 import { setup3d } from "./app-3d.js";
 import { detectWalls } from "./wall-detect.js";
@@ -187,6 +188,19 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     getScale: () => getScale(),
     askOffset: (title, hint, opts) => askOffset(title, hint, opts),
     onState: () => syncUi(),
+    onMove: (ids, xf) => {
+      if (!parts.list.length) return [];
+      const moved = followers(parts.list, ids.map((i) => edits.entities[i]), getScale());
+      parts.follow(moved, (p) => movePart(p, xf));
+      return moved;
+    },
+    onUnmove: (op) => {
+      if (!parts.list.length) return;
+      // いま動かした図形の上にある部品だけを戻す(前の版で図形だけが動いたときは、部品は元の場所にあるので、動かさない)
+      let back = followers(parts.list, op.ids.map((i) => edits.entities[i]), getScale());
+      if (!op.partIds && back.length < parts.list.length / 2) back = []; // 追従の記録がない移動で、少しだけ重なるのは、たまたま重なった部品
+      parts.follow([...back, ...(op.partIds ?? [])], (p) => movePart(p, inverseXf(op.xf)));
+    },
   });
 
   const tools = new ToolController({
