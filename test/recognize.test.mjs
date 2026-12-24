@@ -4,8 +4,8 @@ import { recognizeWalls } from "../js/wall-recognize.js";
 import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
-import { followers, inverseXf, movePart } from "../js/parts-follow.js";
-import { transformEntity } from "../js/edits.js";
+import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
+import { EditStore, transformEntity } from "../js/edits.js";
 import { AnnotationStore } from "../js/annotations.js";
 
 // 縮尺1/100: 用紙1mm=実寸100mm
@@ -177,4 +177,26 @@ test("3D部品の追従: 図形を動かすと、その線から起こした壁�
   moved.map((p) => movePart(p, inverseXf(xf))).forEach((p, i) => assert.deepEqual(p.seg, A[i].seg));
   const big = movePart(A[0], { ...xf, theta: 0, s: 2 });
   assert.equal(big.thick, A[0].thick * 2);
+});
+
+test("ズレの直し: 図面だけが動いたら、色の変更を残したまま図面を戻す。記録がなければ、壁を図面に合わせる", () => {
+  const base = [...room(0, 0, 60, 40, [20, 29]), ...room(70, 0, 160, 45)], ids = base.map((_, i) => i);
+  const read = (ents) => recognizeWalls(ents, { scale: 100 }).walls;
+  const parts = read(base).map((w, i) => ({ id: "w" + i, kind: "wall", auto: true, seg: [w.x1, w.y1, w.x2, w.y2], thick: w.thick, openings: w.openings, z0: 0, h: 2700 }));
+  const edits = new EditStore(base), plan = () => planRealign({ parts, edits, scale: 100, recognize: () => read(edits.entities) });
+  assert.equal(plan(), null); // ずれていない
+  edits.add({ type: "xform", ids, xf: { cx: 80, cy: 20, dx: -13.2, dy: -17.6, theta: 0, s: 1 } });
+  edits.add({ type: "color", ids, color: 1 });
+  edits.add({ type: "xform", ids, xf: { cx: 80, cy: 20, dx: 3, dy: 1, theta: 0, s: 1 } });
+  const p = plan();
+  assert.equal(p.type, "drawing");
+  assert.equal(p.ops.length, 2);
+  for (const op of p.ops) edits.add({ type: "xform", ...op, alone: true });
+  edits.entities.forEach((e, i) => assert.ok(Math.abs(e.x1 - base[i].x1) < 1e-9 && Math.abs(e.y1 - base[i].y1) < 1e-9 && e.color === 1));
+  assert.equal(plan(), null);
+  // 操作の記録では説明できないズレ
+  const off = parts.map((q) => movePart(q, { cx: 0, cy: 0, dx: 9, dy: 14, theta: 0, s: 1 }));
+  const v = planRealign({ parts: off, edits, scale: 100, recognize: () => read(edits.entities) });
+  assert.equal(v.type, "parts");
+  assert.ok(Math.abs(v.xf.dx + 9) < 0.01 && Math.abs(v.xf.dy + 14) < 0.01);
 });

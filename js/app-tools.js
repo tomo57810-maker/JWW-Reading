@@ -11,7 +11,7 @@ import { batchToPdf } from "./batch-pdf.js";
 import { prepareFigure } from "./figure-import.js";
 import { buildDxf } from "./dxf-export.js";
 import { PartStore, isPartSource } from "./parts3d.js";
-import { followers, inverseXf, movePart } from "./parts-follow.js";
+import { followers, inverseXf, isMovable, movePart, planRealign } from "./parts-follow.js";
 import { askColor, colorSummary } from "./color-dialog.js";
 import { setup3d } from "./app-3d.js";
 import { detectWalls } from "./wall-detect.js";
@@ -71,7 +71,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     bar: $("tools"), ctrl: $("ctrl"), scale: $("scale"), hint: $("tool-hint"),
     base: $("t-base"), stretch: $("t-stretch"), num: $("t-num"), shapeNum: $("t-shape-num"), save: $("t-save"),
     off: $("off"), offTitle: $("off-title"), offHint: $("off-hint"), offDx: $("off-dx"), offDy: $("off-dy"), offDxLabel: $("off-dx-label"), offDyRow: $("off-dy-row"),
-    add: $("t-add"), color: $("t-color"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
+    add: $("t-add"), color: $("t-color"), lock: $("t-lock"), fixPos: $("t-fixpos"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
     done: $("t-done"), cancel: $("t-cancel"), copy: $("t-copy"), edit: $("t-edit"), del: $("t-del"), undo: $("t-undo"), exportBtn: $("t-export"),
     txt: $("txt"), txtInput: $("txt-input"), txtTitle: $("txt-title"), txtSizeRow: $("txt-size-row"), txtSize: $("txt-size"), resume: $("resume"),
     opts: $("opts"), mOpts: $("m-opts"), aOpts: $("a-opts"), wTrace: $("w-trace"), wHow: $("w-how"), pOpts: $("p-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
@@ -173,8 +173,35 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   const parts = new PartStore(() => {
     afterChange();
     three.refresh();
+    checkPosition();
+    syncUi();
   }); // 3D部品(平面図の図形に、高さなどをつけたもの)
   parts.onAdd = () => history.push("part");
+
+  // ---- 固定・ズレの直し ----
+  // 固定: もとの図面を動かせなくする。3Dの部品がある図面は、はじめから固定する(「固定」を押して外した図面は、外したまま)
+  const isLocked = () => {
+    const v = storeKey ? prefs.get(`lock.${storeKey}`, "") : "";
+    return v ? v === "on" : parts.list.length > 0;
+  };
+  let realign = null; // 3Dの壁が図面とずれているときの、直し方
+  let checkTimer = 0;
+  function checkPosition() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => {
+      const had = Boolean(realign);
+      realign = edits && !loading ? planRealign({ parts: parts.list, edits, scale: getScale(), recognize: () => three.readWalls() }) : null;
+      if (had !== Boolean(realign)) syncUi();
+    }, 500);
+  }
+  function fixPosition() {
+    const plan = realign;
+    if (!plan) return;
+    realign = null;
+    if (plan.type === "drawing") objectTool.restorePosition(plan.ops);
+    else parts.update(isMovable, (p) => movePart(p, plan.xf));
+    syncUi();
+  }
 
   const getScale = () => {
     const n = Math.round(Number(el.scale.value));
@@ -195,7 +222,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
       return moved;
     },
     onUnmove: (op) => {
-      if (!parts.list.length) return;
+      if (!parts.list.length || op.alone) return;
       // いま動かした図形の上にある部品だけを戻す(前の版で図形だけが動いたときは、部品は元の場所にあるので、動かさない)
       let back = followers(parts.list, op.ids.map((i) => edits.entities[i]), getScale());
       if (!op.partIds && back.length < parts.list.length / 2) back = []; // 追従の記録がない移動で、少しだけ重なるのは、たまたま重なった部品
@@ -307,6 +334,10 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   }
 
   function syncUi() {
+    objectTool.locked = isLocked();
+    el.lock.setAttribute("aria-pressed", String(objectTool.locked));
+    el.lock.textContent = objectTool.locked ? "🔒 固定" : "🔓 固定";
+    el.fixPos.hidden = !realign;
     for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === tools.mode));
     const measuring = MEASURE_MODES.includes(tools.mode);
     const shaping = SHAPE_MODES.includes(tools.mode);
@@ -352,12 +383,12 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     el.autoWall.hidden = !obj || Boolean(busy);
     el.color.hidden = !obj || Boolean(busy);
     el.add.setAttribute("aria-pressed", String(objectTool.additive));
-    for (const b of [el.rl, el.rr, el.big, el.small, el.base, el.stretch]) b.hidden = !objSel || Boolean(busy);
+    for (const b of [el.rl, el.rr, el.big, el.small, el.base, el.stretch]) b.hidden = !objSel || Boolean(busy) || objectTool.frozen;
     el.to3d.hidden = !objSel || Boolean(busy);
     if (objSel && !busy) {
       el.copy.hidden = false;
       el.del.hidden = false;
-      el.hint.textContent = flashText || `${objectTool.selection.length}個を選択中${objectTool.selection.length <= 200 ? `(${colorSummary(edits.entities, objectTool.selection)})` : ""}`;
+      el.hint.textContent = flashText || `${objectTool.selection.length}個を選択中${objectTool.selection.length <= 200 ? `(${colorSummary(edits.entities, objectTool.selection)})` : ""}${objectTool.frozen ? "・固定中" : ""}`;
     }
     if (busy) {
       el.copy.hidden = true;
@@ -421,6 +452,14 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   el.add.addEventListener("click", () => {
     objectTool.additive = !objectTool.additive;
     syncUi();
+  });
+  el.fixPos.addEventListener("click", fixPosition);
+  el.lock.addEventListener("click", () => {
+    if (!storeKey) return;
+    objectTool.cancelModes();
+    prefs.set(`lock.${storeKey}`, isLocked() ? "off" : "on");
+    syncUi();
+    viewer.redraw();
   });
   el.color.addEventListener("click", async () => {
     const ids = objectTool.colorScope();
@@ -831,6 +870,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
             refreshMarks();
           }, 200);
           afterChange();
+          checkPosition();
         });
         edits.onAdd = () => history.push("edit");
         objectTool.edits = edits;
@@ -854,6 +894,9 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
         loading = false;
       }
       refreshMarks();
+      realign = null;
+      checkPosition();
+      syncUi();
       updateSaveButton();
       syncUi();
     },

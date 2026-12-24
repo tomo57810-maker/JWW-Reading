@@ -546,6 +546,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     setView,
     tapWall,
     tapPipe,
+    readWalls: () => wallsOfAll().walls,
     drawOver2d,
     get view() {
       return view;

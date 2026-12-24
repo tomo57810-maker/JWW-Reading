@@ -60,6 +60,7 @@
       </span>
     </div>
     <div class="tool-row">
+      <button id="t-fixpos" class="btn small primary" type="button" hidden title="3Dの壁と図面の位置を合わせる">⚠ 壁とのズレを直す</button>
       <span id="tool-hint" class="hint"></span>
       <button id="t-shape-num" class="btn small" type="button" hidden>数値</button>
       <button id="t-add" class="btn small" type="button" aria-pressed="false" hidden>追加選択</button>
@@ -93,6 +94,7 @@
       <div class="tb-sec">編集</div>
       <button class="tool" type="button" data-tool="select" aria-pressed="false" title="範囲選択(囲む・タップ)→ 移動・複写・消去・回転など">⬚ 範囲</button>
       <button class="tool" type="button" data-tool="erase" aria-pressed="false" title="消去(図形を指示して消す)">✕ 消去</button>
+      <button id="t-lock" class="tool" type="button" aria-pressed="false" title="図面が動かないように固定する(もう一度押すと外れる)">🔓 固定</button>
       <button id="t-undo" class="tool" type="button" title="戻る(Esc / Ctrl+Z)">↶ 戻る</button>
       <div class="tb-sec">表示・測定</div>
       <button class="tool" type="button" data-tool="move" aria-pressed="true" title="画面を動かす(指1本でスクロール)">✋ 画面</button>

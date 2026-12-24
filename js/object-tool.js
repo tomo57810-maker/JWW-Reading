@@ -38,6 +38,12 @@ export class ObjectTool {
     this.drag = null; // { kind: "move"|"scale"|"rotate"|"marquee", ... }
     this.marquee = null; // 範囲選択中の四角(用紙mm)
     this.xf = null; // ドラッグ中の変換
+    this.locked = false; // 固定: もとの図面の図形を、動かさない・回さない・伸び縮みさせない(描き足した図形は動かせる)
+  }
+
+  /** いまの選択が、固定のために動かせないか。 */
+  get frozen() {
+    return this.locked && this.selection.some((i) => i < this.edits.baseCount);
   }
 
   get hasSelection() {
@@ -158,7 +164,7 @@ export class ObjectTool {
 
   /** 選択中の図形の、角(拡大)や○(回転)の取っ手に触れているか。枠の中(移動)は含まない。 */
   hitsCornerHandle(point) {
-    const h = this.hasSelection ? this.#hitHandle(point) : null;
+    const h = this.hasSelection && !this.frozen ? this.#hitHandle(point) : null;
     return Boolean(h && h.kind !== "move");
   }
 
@@ -178,7 +184,7 @@ export class ObjectTool {
       this.marquee = { x0: point.world.x, y0: point.world.y, x1: point.world.x, y1: point.world.y };
       return;
     }
-    const handle = this.hasSelection ? this.#hitHandle(point) : null;
+    const handle = this.hasSelection && !this.frozen ? this.#hitHandle(point) : null; // 固定中は、ドラッグは「囲んで選び直す」になる
     if (handle) {
       this.drag = { ...handle, moved: false, at: point };
       return;
@@ -322,6 +328,7 @@ export class ObjectTool {
   }
 
   #commit(op) {
+    if (this.frozen) return;
     const ids = [...this.selection];
     const partIds = op.type === "xform" ? this.onMove(ids, op.xf) : [];
     this.edits.add({ ...op, ids, ...(partIds.length ? { partIds } : {}) });
@@ -353,7 +360,7 @@ export class ObjectTool {
 
   // ---- 基点移動: 動かす側の点(端点・中点・中心)を指定し、移動先の点(他の図形の点・基準点)を指定する ----
   beginBaseMove() {
-    if (!this.hasSelection) return;
+    if (!this.hasSelection || this.frozen) return;
     this.cancelModes();
     this.baseMove = { stage: "base", base: null };
     this.onState();
@@ -379,7 +386,7 @@ export class ObjectTool {
 
   // ---- 伸縮(ストレッチ): 窓で囲んだ側の点だけを動かして、寸法を変える ----
   beginStretch() {
-    if (!this.hasSelection) return;
+    if (!this.hasSelection || this.frozen) return;
     this.cancelModes();
     this.stretch = { stage: "window", win: null, dx: 0, dy: 0 };
     this.onState();
@@ -469,6 +476,12 @@ export class ObjectTool {
     return out;
   }
 
+  /** 図面だけが動いてしまったのを、元の位置へ戻す。3Dの部品は動かさない(alone)。固定中でも行う。 */
+  restorePosition(list) {
+    for (const { ids, xf } of list) this.edits.add({ type: "xform", ids, xf, alone: true });
+    this.refresh();
+  }
+
   /** 図形の色(ACI番号)を変える。選んだ状態は、そのまま残す。 */
   recolor(ids, color) {
     this.edits.add({ type: "color", ids, color });
@@ -554,6 +567,10 @@ export class ObjectTool {
       ctx.closePath();
       ctx.stroke();
       ctx.setLineDash([]);
+      if (this.frozen) {
+        ctx.restore();
+        return; // 固定中は、枠だけ(拡大・回転の取っ手は出さない)
+      }
       const top = scr(f.top);
       const rot = scr(f.rotate);
       // 回転の取っ手の位置は、変換後も「枠の上辺の外側」に保つ

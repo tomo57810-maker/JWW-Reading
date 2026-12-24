@@ -85,3 +85,59 @@ export function movePart(p, xf) {
   if (!p.nodes && p.thick > 0) out.thick = r6(p.thick * xf.s);
   return out;
 }
+
+/** 図面から起こした壁・柱(ズレを調べる対象)。 */
+const wallsOf = (parts) => parts.filter((p) => p.auto && (p.seg || p.poly));
+const fitOf = (walls, entities, scale) => (walls.length ? followers(walls, entities, scale).length / walls.length : 1);
+const FIT_OK = 0.6, FIT_NG = 0.5;
+
+/** 起こし直した壁と、いまの部品の壁を、長さ・向き・厚みで突き合わせ、いちばん多く一致する動かし方を選ぶ。 */
+function offsetByVote(walls, now) {
+  const info = ([x1, y1, x2, y2], thick) => {
+    const L = Math.hypot(x2 - x1, y2 - y1);
+    return { x: (x1 + x2) / 2, y: (y1 + y2) / 2, L, a: ((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI + 360) % 180, thick };
+  };
+  const A = walls.filter((p) => p.seg).map((p) => info(p.seg, p.thick)), B = now.map((w) => info([w.x1, w.y1, w.x2, w.y2], w.thick));
+  const votes = new Map();
+  for (const p of A) for (const q of B) {
+    const da = Math.abs(p.a - q.a);
+    if (Math.abs(p.L - q.L) > 0.03 || Math.abs(p.thick - q.thick) > 1 || Math.min(da, 180 - da) > 0.1) continue;
+    const dx = q.x - p.x, dy = q.y - p.y, key = `${Math.round(dx * 5)},${Math.round(dy * 5)}`;
+    const v = votes.get(key) ?? { n: 0, dx: 0, dy: 0 };
+    v.n += 1;
+    v.dx += dx;
+    v.dy += dy;
+    votes.set(key, v);
+  }
+  const best = [...votes.values()].sort((p, q) => q.n - p.n)[0];
+  return best && best.n >= 3 ? { cx: 0, cy: 0, dx: best.dx / best.n, dy: best.dy / best.n, theta: 0, s: 1 } : null;
+}
+
+/**
+ * 3Dの壁が図面とずれているかを調べ、直し方を返す。ずれていない・直し方が分からないときは null。
+ *   { type: "drawing", ops: [{ ids, xf }] }  図面だけが動いた: 図面を元の位置へ戻す(色などの、ほかの編集は残る)
+ *   { type: "parts", xf }                    それ以外: 部品を図面に合わせる
+ * recognize: いまの図面から壁を読み取る関数(必要なときだけ呼ぶ)
+ */
+export function planRealign({ parts, edits, scale, recognize }) {
+  const walls = wallsOf(parts);
+  if (walls.length < 3 || fitOf(walls, edits.entities, scale) >= FIT_NG) return null;
+  // 図面の大部分を動かした操作を、新しいほうから順にさかのぼり、壁も同じだけ動かすと重なるかを見る
+  const bulk = edits.ops.map((op, k) => ({ op, k })).filter(({ op }) => op.type === "xform" && !op.partIds && op.ids.length >= edits.baseCount * 0.1);
+  for (let i = bulk.length - 1; i >= 0; i--) {
+    const seq = bulk.slice(i);
+    if (fitOf(walls.map((p) => seq.reduce((q, { op }) => movePart(q, op.xf), p)), edits.entities, scale) < FIT_OK) continue;
+    return {
+      type: "drawing",
+      ops: seq.reverse().map(({ op, k }) => {
+        const later = edits.ops.slice(k + 1).flatMap((o) => o.newIds ?? []); // 動かしたあとに描き足した図形も、一緒に戻す
+        return { ids: [...new Set([...op.ids, ...later])], xf: inverseXf(op.xf) };
+      }),
+    };
+  }
+  const xf = offsetByVote(walls, recognize());
+  return xf && fitOf(walls.map((p) => movePart(p, xf)), edits.entities, scale) >= FIT_OK ? { type: "parts", xf } : null;
+}
+
+/** 自分の座標を持つ部品か(ズレを直すときに動かす対象)。 */
+export const isMovable = isFree;
