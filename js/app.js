@@ -250,6 +250,7 @@ els.theme.addEventListener("click", () => {
 // ---- ドラッグ&ドロップ: 画面のどこにドロップしても開く(ブラウザが、ファイルを直接開いてしまうのを防ぐ) ----
 // ファイルそのもの、または、別の窓のエクスプローラーが渡すファイルのアドレス(text/uri-list)
 const hasFiles = (ev) => {
+  if ([...(ev.dataTransfer?.types ?? [])].includes("Files") || $("wa").open) return (ev.dataTransfer?.types?.length ?? 0) > 0; // ファイルは、入力欄の上でも受け取る(ブラウザが開いてしまうのを防ぐ)
   if (ev.target instanceof Element && ev.target.closest("input, textarea, [contenteditable]")) return false; // 入力欄への文字のドロップは、入力欄に任せる
   return (ev.dataTransfer?.types?.length ?? 0) > 0;
 };
@@ -263,6 +264,7 @@ window.addEventListener("dragenter", (ev) => {
   ev.preventDefault();
   dragDepth += 1;
   els.stage.classList.add("drag");
+  $("wa").classList.add("drag");
   if (dragDepth === 1) setStatus(`ドラッグを検知しました(形式: ${[...ev.dataTransfer.types].join(", ")})`);
 });
 window.addEventListener("dragover", (ev) => {
@@ -273,14 +275,20 @@ window.addEventListener("dragover", (ev) => {
 window.addEventListener("dragleave", (ev) => {
   if (!hasFiles(ev)) return;
   dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) els.stage.classList.remove("drag");
+  if (dragDepth === 0) {
+    els.stage.classList.remove("drag");
+    $("wa").classList.remove("drag");
+  }
 });
 window.addEventListener("drop", (ev) => {
   dragDepth = 0;
   els.stage.classList.remove("drag");
+  $("wa").classList.remove("drag");
   if (!hasFiles(ev)) return; // ファイルでないもの(文字・リンクなど)は、ここでは扱わない
   ev.preventDefault();
-  if (document.querySelector("dialog[open]")) return; // 開いているダイアログの操作中は、図面を切り替えない
+  const toWalls = $("wa").open; // 「壁を自動で起こす」の画面では、建築図として受け取る
+  const say = (t) => (toWalls ? ($("wa-other-msg").textContent = t) : setStatus(t));
+  if (!toWalls && document.querySelector("dialog[open]")) return; // 開いているダイアログの操作中は、図面を切り替えない
   const files = [...(ev.dataTransfer.files ?? [])];
   const pos = { clientX: ev.clientX, clientY: ev.clientY };
   if (files.length === 0) {
@@ -288,11 +296,16 @@ window.addEventListener("drop", (ev) => {
     const texts = payloadTexts(ev.dataTransfer);
     const target = pickDrawingUrl(Object.values(texts).join(" "), EXPLORER_HOSTS);
     if (!target) {
-      setStatus(`図面のアドレスではないため、開きません。${describePayload([...ev.dataTransfer.types], texts)}`);
+      say(`図面のアドレスではないため、開きません。${describePayload([...ev.dataTransfer.types], texts)}`);
       return;
     }
-    setStatus(`エクスプローラーから「${target.name}」を取得しています…`);
-    fetchDrawing(target).then((file) => handleIncoming([file], pos), (err) => setStatus(err.message));
+    say(`エクスプローラーから「${target.name}」を取得しています…`);
+    fetchDrawing(target).then((file) => (toWalls ? toolkit.three.addWallsFrom(file) : handleIncoming([file], pos)), (err) => say(err.message));
+    return;
+  }
+  if (toWalls) {
+    if (files.length > 1) say("建築図は、1つずつドラッグしてください。");
+    else toolkit.three.addWallsFrom(files[0]);
     return;
   }
   handleIncoming(files, pos);
@@ -371,10 +384,14 @@ async function handleIncoming(files, pos) {
     title: `「${f.name}」をどうしますか`,
     note: `いま開いている図面「${state.fileName}」があります。別の図面として開くと、いまの図面は閉じます(保存していない作業は、「下書き」として残ります)。図形として取り込むと、いまの図面に、この中の図形が入ります(いまの書込レイヤ「${writeLayerName()}」に入り、選んだ状態になります。入れ先を変えるときは、「レイヤ」の一覧で、レイヤの「書込」を押してから、もう一度ドラッグしてください)。`,
     factor: true,
-    buttons: [{ label: "図形として取り込む", value: "figure", primary: true }, { label: "図面として開く", value: "open" }, { label: "やめる", value: null }],
+    buttons: [{ label: "図形として取り込む", value: "figure", primary: true }, { label: "建築図から壁を足す", value: "walls" }, { label: "図面として開く", value: "open" }, { label: "やめる", value: null }],
   });
   if (r.value === "open") {
     openFile(f);
+    return;
+  }
+  if (r.value === "walls") {
+    toolkit.three.addWallsFrom(f);
     return;
   }
   if (r.value !== "figure") return;

@@ -3,7 +3,7 @@ import { buildScene, describePart, WALL_DEFAULTS } from "./parts3d.js";
 import { View3D } from "./view3d.js";
 import { recognizeWalls } from "./wall-recognize.js";
 import { alignWalls, mergeWalls } from "./wall-merge.js";
-import { loadModel } from "./load-drawing.js";
+import { loadModel, DRAWING_NAME_RE } from "./load-drawing.js";
 import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, odOf, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
 import { pickEntity } from "./edits.js";
 import { aciToCss } from "./aci.js";
@@ -111,9 +111,13 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     on.checked = other.at.match >= OTHER_OK;
     msg.textContent = `「${other.name}」: 壁の一致 ${pct}%。足りない壁 ${m.added}・開口 ${m.opened} を足せます。` + (on.checked ? "" : "一致が低いので、別の階の図面かもしれません。");
   }
+  let picking = 0; // 続けて選んだときは、最後のものだけを使う
   async function pickOther(file) {
-    const msg = $("wa-other-msg"), btn = $("wa-other");
-    btn.disabled = true;
+    const msg = $("wa-other-msg"), ok = $("wa").querySelector(".primary"), mine = ++picking;
+    if (!DRAWING_NAME_RE.test(file.name)) return void (msg.textContent = `「${file.name}」は使えません。使えるのは .jww / .jwc / .dxf です。`);
+    other = null;
+    $("wa-other-row").hidden = true;
+    ok.disabled = true; // 読み終わる前に起こして、足し忘れるのを防ぐ
     msg.textContent = `「${file.name}」を読み取っています…`;
     await new Promise((r) => setTimeout(r, 40));
     const at = version;
@@ -122,16 +126,15 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
       const nm = new Map(), scale = model.writeScale || getScale();
       for (const g of model.groups ?? []) for (const l of g.layers) if (l.key !== null) nm.set(l.key, l.name || l.key);
       const r = recognizeWalls(model.entities, { scale, isVisible: (e) => !model.initiallyHidden?.has(e.layer), names: nm });
-      if (at !== version) return;
+      if (at !== version || mine !== picking) return;
       const base = wallsOfAll();
       other = { name: file.name, r, scale, at: alignWalls(base, getScale(), r, scale) };
       showOther(base);
     } catch (err) {
-      other = null;
-      $("wa-other-row").hidden = true;
+      if (mine !== picking) return;
       msg.textContent = `「${file.name}」を読み取れませんでした: ${err?.message ?? err}`;
     } finally {
-      btn.disabled = false;
+      if (mine === picking) ok.disabled = false;
     }
   }
   $("wa-other").addEventListener("click", () => $("wa-other-file").click());
@@ -141,7 +144,8 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     if (f) pickOther(f);
   });
 
-  async function autoWalls() {
+  /** file: いっしょに読み取る建築図(画面にドラッグされたもの)。 */
+  async function autoWalls(file = null) {
     if (!getEdits()) return;
     const all = await busy("壁を読み取っています…", wallsOfAll);
     const wa = { dlg: $("wa"), layers: $("wa-layers"), h: $("wa-h"), z: $("wa-z"), door: $("wa-door"), sill: $("wa-sill"), win: $("wa-win"), open: $("wa-open"), col: $("wa-col"), msg: $("wa-msg"), more: $("wa-more") };
@@ -168,6 +172,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
       other.at = alignWalls(all, getScale(), other.r, other.scale);
     }
     showOther(all);
+    if (file) pickOther(file);
     if (!(await openDialog(wa.dlg))) return;
     const picked = [...wa.layers.querySelectorAll("input:checked")].map((b) => b.dataset.layer);
     const h = num(wa.h, 2700);
@@ -601,6 +606,8 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     setView,
     tapWall,
     tapPipe,
+    /** 建築図がドラッグされた: 「壁を自動で起こす」の画面で読み取る(開いていなければ開く)。 */
+    addWallsFrom: (file) => ($("wa").open ? pickOther(file) : autoWalls(file)),
     readWalls: () => wallsOfAll().walls,
     drawOver2d,
     get view() {
