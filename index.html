@@ -257,13 +257,31 @@
       <div class="pair drop-here">
         <button id="wa-other" type="button" class="btn">建築図をまとめて読む</button>
         <label id="wa-other-row" class="opt" hidden><input id="wa-other-on" type="checkbox"> 使う</label>
-        <span class="note">建築図を、全部まとめて選ぶか、フォルダごとここへドラッグ。使う図面は自動で選びます。</span>
+        <span class="note">建築図を、全部まとめて選ぶか、フォルダごとここへドラッグ。フォルダのパスの貼り付けでも読めます。使う図面は自動で選びます。</span>
+        <div class="path-row">
+          <textarea id="wa-path" class="search" rows="2" placeholder="フォルダのパスを貼り付け" aria-label="建築図のフォルダのパス" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></textarea>
+          <button id="wa-path-go" type="button" class="btn">読む</button>
+        </div>
       </div>
       <p id="wa-other-msg" class="note"></p>
       <details id="wa-more"><summary>壁のレイヤ(違うときだけ直す)</summary><div id="wa-layers" class="pick-list"></div></details>
       <div class="row">
         <button class="btn" value="cancel" formnovalidate>やめる</button>
         <button class="btn primary" value="ok">起こす</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="xl" class="od">
+    <form method="dialog" class="od-body">
+      <strong>エクスプローラーに接続</strong>
+      <p class="note">パスで読むときだけ必要です。一度入れると、この端末では30日間は聞きません。</p>
+      <input id="xl-user" class="search" type="text" name="username" placeholder="ユーザー名" aria-label="ユーザー名" autocomplete="username" autocapitalize="off" spellcheck="false">
+      <input id="xl-pass" class="search" type="password" name="password" placeholder="パスワード" aria-label="パスワード" autocomplete="current-password">
+      <p id="xl-msg" class="note" role="alert"></p>
+      <div class="row">
+        <button id="xl-no" type="button" class="btn">やめる</button>
+        <button id="xl-ok" type="submit" class="btn primary">接続</button>
       </div>
     </form>
   </dialog>

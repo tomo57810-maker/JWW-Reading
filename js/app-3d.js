@@ -4,6 +4,8 @@ import { View3D } from "./view3d.js";
 import { recognizeWalls } from "./wall-recognize.js";
 import { buildSet, chooseFiles, commonHeights, describeNow, fitSet, readSheet, storeyAt, textsOf } from "./building-set.js";
 import { loadModel, DRAWING_NAME_RE } from "./load-drawing.js";
+import { listDrawings, signIn, splitPaths } from "./explorer-link.js";
+import { remoteDrawing } from "./remote-drop.js";
 import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, odOf, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
 import { pickEntity } from "./edits.js";
 import { aciToCss } from "./aci.js";
@@ -183,6 +185,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
         if (stop()) return;
       }
       msg.textContent = "位置を合わせています…";
+      msg.scrollIntoView({ block: "nearest" });
       await new Promise((r) => setTimeout(r, 40));
       set = { sheets, total: drawings.length, failed, now, at: -1, fit: null };
       showSet(base);
@@ -192,6 +195,84 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       if (mine === reading) ok.disabled = false;
     }
   }
+  /** エクスプローラーのログイン。やめたら null。 */
+  function askLogin(user) {
+    return new Promise((resolve) => {
+      const dlg = $("xl"), form = dlg.querySelector("form"), ok = $("xl-ok");
+      let result = null;
+      $("xl-user").value = user;
+      $("xl-pass").value = "";
+      $("xl-msg").textContent = "";
+      form.onsubmit = async (ev) => {
+        ev.preventDefault(); // 違ったときに、閉じないように
+        const name = $("xl-user").value.trim(), pass = $("xl-pass").value;
+        if (!name || !pass) return void ($("xl-msg").textContent = "ユーザー名とパスワードを入れてください");
+        ok.disabled = true;
+        $("xl-msg").textContent = "接続しています…";
+        try {
+          const key = await signIn(name, pass);
+          if (!dlg.open) return;
+          result = { key, user: name };
+          dlg.close();
+        } catch (err) {
+          $("xl-msg").textContent = err.message;
+        } finally {
+          ok.disabled = false;
+        }
+      };
+      $("xl-no").onclick = () => dlg.close();
+      dlg.addEventListener("close", () => {
+        $("xl-pass").value = "";
+        resolve(result);
+      }, { once: true });
+      dlg.showModal();
+      (user ? $("xl-pass") : $("xl-user")).focus();
+    });
+  }
+
+  /** フォルダ(か図面)のパスから、中の図面を集める。say に、進み具合と、だめなわけを出す。集められなければ null。 */
+  async function drawingsAt(paths, say) {
+    say("フォルダの中の図面を調べています…");
+    try {
+      const got = await listDrawings(paths, askLogin);
+      if (!got) return void say("接続をやめたので、読んでいません。");
+      if (!got.targets.length) return void say(got.more ? "フォルダが多すぎて、図面を見つけられませんでした。図面が入っているフォルダのパスを貼り付けてください。" : "フォルダの中に、図面(.jww / .jwc / .dxf)がありません。");
+      say("");
+      return got.targets.map((t) => remoteDrawing(t));
+    } catch (err) {
+      return void say(err?.message ?? String(err));
+    }
+  }
+  let pathBusy = false;
+  async function readPaths(text) {
+    const paths = splitPaths(text), msg = $("wa-other-msg");
+    if (!paths.length) return void (msg.textContent = "フォルダのパスを貼り付けてから、「読む」を押してください。");
+    if (pathBusy) return;
+    pathBusy = true;
+    $("wa-path-go").disabled = true;
+    const at = version, mine = ++reading;
+    $("wa").querySelector(".primary").disabled = true;
+    try {
+      const list = await drawingsAt(paths, (t) => {
+        if (mine !== reading) return;
+        msg.textContent = t;
+        msg.scrollIntoView({ block: "nearest" }); // 小さい画面では、欄の下に隠れるため
+      });
+      if (mine !== reading || at !== version || !$("wa").open) return;
+      if (list) readSet(list);
+    } finally {
+      if (mine === reading) $("wa").querySelector(".primary").disabled = false; // readSet に進んだときは、そちらが戻す
+      pathBusy = false;
+      $("wa-path-go").disabled = false;
+    }
+  }
+  $("wa-path-go").addEventListener("click", () => readPaths($("wa-path").value));
+  $("wa-path").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    readPaths($("wa-path").value);
+  });
+  $("wa-path").addEventListener("paste", () => setTimeout(() => readPaths($("wa-path").value))); // 貼り付けたら、そのまま読む
   $("wa-other").addEventListener("click", () => $("wa-other-file").click());
   $("wa-other-file").addEventListener("change", (ev) => {
     const files = [...ev.target.files];
@@ -687,6 +768,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     tapWall,
     tapPipe,
     /** 建築図がドラッグされた: 「壁を自動で起こす」の画面で読み取る(開いていなければ開く)。 */
+    drawingsAt,
     addWallsFrom: (files) => ($("wa").open ? readSet(files) : autoWalls(files)),
     readWalls: () => wallsOfAll().walls,
     drawOver2d,

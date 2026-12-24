@@ -310,7 +310,11 @@ window.addEventListener("drop", (ev) => {
     const targets = pickDrawingUrls(Object.values(texts).join(" "), EXPLORER_HOSTS), [target] = targets;
     const get = (t) => { try { return ev.dataTransfer.getData(t); } catch { return ""; } };
     const dragged = countDragged(get("application/x-fb-paths"), get("application/x-fb-kinds"));
-    if (!target && dragged.folder) return void say("エクスプローラーのフォルダは、そのままでは受け取れません。フォルダを開き、中の図面を全部選んでから、ドラッグしてください。");
+    if (dragged.folder) {
+      // エクスプローラーのフォルダ: 場所(パス)だけが渡るので、中の図面をサーバーに聞く
+      toolkit.three.drawingsAt(dragged.paths, say).then((list) => list && (toWalls ? toolkit.three.addWallsFrom(list) : handleIncoming(list, pos)));
+      return;
+    }
     if (targets.length < dragged.drawings) return void say(`選んだ図面 ${dragged.drawings}個のうち、${targets.length}個しか届きませんでした。エクスプローラーを一度閉じて開き直してから、もう一度ドラッグしてください。`);
     if (targets.length > 1 || (toWalls && target)) {
       // 中身は、使う図面だけを、あとで取りに行く

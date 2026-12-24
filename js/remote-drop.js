@@ -40,7 +40,7 @@ export function pickDrawingUrls(text, allowedHosts) {
 export const pickDrawingUrl = (text, allowedHosts) => pickDrawingUrls(text, allowedHosts)[0] ?? null;
 
 /**
- * エクスプローラーが、選んだものの場所として渡した一覧(x-fb-paths)のうちの、図面の数と、フォルダの有無。
+ * エクスプローラーが、選んだものの場所として渡した一覧(x-fb-paths)のうちの、図面の数と、フォルダの有無と、その場所。
  * 届いたアドレスの数と比べて、一部しか届いていないことに気づくため。
  */
 export function countDragged(pathsJson, kindsJson) {
@@ -52,8 +52,9 @@ export function countDragged(pathsJson, kindsJson) {
       return [];
     }
   };
-  const kinds = list(kindsJson);
-  return { drawings: list(pathsJson).filter((p, i) => !kinds[i] && DRAWING_RE.test(String(p))).length, folder: kinds.includes(true) };
+  const kinds = list(kindsJson), all = list(pathsJson).map(String);
+  const drawings = all.filter((p, i) => !kinds[i] && DRAWING_RE.test(p));
+  return { drawings: drawings.length, folder: kinds.includes(true), paths: all.filter((p, i) => kinds[i] || DRAWING_RE.test(p)) }; // paths: フォルダと図面だけ
 }
 
 /** アドレスだけを持ち、中身は要るときに取りに行く「図面」。File と同じ name・arrayBuffer() を持つ。たくさんの中から数枚だけ使うとき、全部を取らずに済む。 */

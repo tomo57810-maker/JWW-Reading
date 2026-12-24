@@ -53,8 +53,8 @@ test("ドロップされたもの: 文章の中・HTMLのリンクからも拾�
 test("まとめてドラッグ: 全部のアドレスを受け取る。重なりと、よその接続先は除く。届いた数の不足に気づける", () => {
   const list = [good("a.jww"), good("b.jww"), good("a.jww") + "?open=x", "https://evil.example/api/dfile/" + ID + "/c.jww", good("d.dxf")].join("\n");
   assert.deepEqual(pickDrawingUrls(list, HOSTS).map((t) => t.name), ["a.jww", "b.jww", "d.dxf"]);
-  assert.deepEqual(countDragged('["/v/a.jww","/v/b.jww","/v/c.txt","/v/x.jww"]', "[false,false,false,true]"), { drawings: 2, folder: true });
-  assert.deepEqual(countDragged("", ""), { drawings: 0, folder: false });
+  assert.deepEqual(countDragged('["/v/a.jww","/v/b.jww","/v/c.txt","/v/x.jww"]', "[false,false,false,true]"), { drawings: 2, folder: true, paths: ["/v/a.jww", "/v/b.jww", "/v/x.jww"] });
+  assert.deepEqual(countDragged("", ""), { drawings: 0, folder: false, paths: [] });
 });
 
 test("アドレスだけの図面: 中身は、要るときに1回だけ取りに行く。失敗は、読むときに出る", async () => {
