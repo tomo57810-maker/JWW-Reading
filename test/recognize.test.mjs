@@ -4,6 +4,7 @@ import { recognizeWalls } from "../js/wall-recognize.js";
 import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
+import { findArcs } from "../js/door-arcs.js";
 import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
 import { EditStore, transformEntity } from "../js/edits.js";
 import { AnnotationStore } from "../js/annotations.js";
@@ -199,4 +200,26 @@ test("ズレの直し: 図面だけが動いたら、色の変更を残したま
   const v = planRealign({ parts: off, edits, scale: 100, recognize: () => read(edits.entities) });
   assert.equal(v.type, "parts");
   assert.ok(Math.abs(v.xf.dx + 9) < 0.01 && Math.abs(v.xf.dy + 14) < 0.01);
+});
+
+test("扉の円弧: 短い線に分かれた円弧から扉を見つけ、扉のわきの短い壁を補って、開口にする", () => {
+  // 幅3m・奥行1mの点検室。左・下の壁と、右の短い袖壁(扉の両わき)。上は大きな開口(枠の線だけ)
+  const out = [...room(-60, -60, -20, -20)];
+  const hl = (x1, x2, y, layer = "壁") => out.push(L(x1, y, x2, y, layer)), vl = (x, y1, y2, layer = "壁") => out.push(L(x, y1, x, y2, layer));
+  hl(0, 33, 0); hl(1.5, 31.5, 1.5); vl(0, 0, 11.5); vl(1.5, 1.5, 11.5); // 下と左
+  hl(33, 80, 10); hl(33, 80, 11.5); hl(-40, 1.5, 11.5); hl(-40, 0, 10); // 廊下の壁
+  vl(31.5, 1.5, 2.3); vl(33, 0, 2.3); vl(31.5, 8.3, 11.5); vl(33, 8.3, 10); // 右の袖壁
+  hl(1.5, 31.5, 10, "建具"); hl(1.5, 31.5, 11.5, "建具"); // 上の大きな扉の枠
+  hl(33, 39, 8.3, "建具"); // 開いた扉
+  for (let i = 0; i < 12; i++) {
+    const a = (-Math.PI / 24) * i, b = (-Math.PI / 24) * (i + 1);
+    out.push(L(33 + 6 * Math.cos(a), 8.3 + 6 * Math.sin(a), 33 + 6 * Math.cos(b), 8.3 + 6 * Math.sin(b), "建具"));
+  }
+  assert.equal(findArcs(out, { scale: 100 }).length, 1);
+  const r = recognizeWalls(out, { scale: 100, layers: ["壁"] });
+  const ops = r.walls.flatMap((w) => w.openings.map((o) => ({ ...o, v: Math.abs(w.x1 - w.x2) < 0.01, x: w.x1, y: w.y1 })));
+  const side = ops.find((o) => o.v && Math.abs(o.x - 32.25) < 0.3);
+  assert.ok(side && side.type === "door" && Math.abs(side.b - side.a - 600) < 40, JSON.stringify(ops));
+  const top = ops.find((o) => !o.v && Math.abs(o.y - 10.75) < 0.3 && o.b - o.a > 2800);
+  assert.ok(top && top.type === "door", JSON.stringify(ops));
 });

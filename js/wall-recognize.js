@@ -4,6 +4,8 @@
 //       ③同じ列に並ぶ箱の間のすき間を、扉・窓の開口にする ④×印の四角を柱にする ⑤ばらばらの短い箱(家具など)を除く
 // 長さは、すべて実寸(mm)で扱う。戻り値の座標は、用紙mm。
 
+import { findArcs, findDoors } from "./door-arcs.js";
+
 const WALL_NAME = /lgs|壁|wall|scfn|躯体|(^|[^a-z])rc([^a-z]|$)|仕上|間仕切|パーティション|partition|alc|ブロック|(^|[^a-z])cb([^a-z]|$)/i;
 const NOT_WALL_NAME = /hatch|hatc|ハッチ|ﾊｯﾁ|寸法|dim|芯|cent|文字|text|name|note|title|titl|図枠|枠|waku|記号|シンボル|symbol|schc|補助|hojo|目地|見え|visi|viup|viul|階段|stai|手摺|手すり|家具|furn|天井|cerh|void|elv|昇降|矢印|yaji|給水|給湯|排水|通気|ガス|汚水|雨水|冷媒|ダクト|duct|配管|機器|器具|衛生|w\.?p\.?t|柱/i;
 const WINDOW_NAME = /wind|窓|サッシ|sash|aw\b/i;
@@ -392,7 +394,7 @@ function findColumns(entities, { scale, bounds, isVisible, names }) {
   }
   // 大きさは、図面の中でだいたいそろっている。ふつうの大きさより、ずっと大きい・小さいものは除く
   const size = out.map((c) => Math.sqrt(c.w * c.h)).sort((p, q) => p - q)[Math.floor(out.length / 2)];
-  return out.length < 6 ? out : out.filter((c) => Math.sqrt(c.w * c.h) < size * 1.35 && Math.sqrt(c.w * c.h) > size * 0.55);
+  return out.length < 6 ? out : out.filter((c) => Math.sqrt(c.w * c.h) < size * 1.35 && Math.sqrt(c.w * c.h) > size * 0.68);
 }
 
 /**
@@ -408,7 +410,8 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
   const mixed = layers ? scores.some((s) => wallLayers.has(s.layer) && s.paired < 0.8 && s.long > 8000 && !WALL_NAME.test(s.name)) : pick.mixed;
   const opt = { ...DEFAULTS, ...over, mixed };
   if (mixed) opt.maxThick = Math.min(opt.maxThick, 330);
-  const all = collectLines(entities, { scale, bounds, isVisible });
+  const arcs = openings ? findArcs(entities, { scale, isVisible }) : [];
+  const all = withoutLeaves(collectLines(entities, { scale, bounds, isVisible }), arcs); // 開いた扉の線は、壁の面と見まちがえるので、先に除く
   let wallLines = all.filter((l) => wallLayers.has(l.layer));
   const dirs = mainDirections(wallLines);
   const cols = columns ? findColumns(entities, { scale, bounds, isVisible, names }) : [];
@@ -429,13 +432,21 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
     }
     if (wallLayers.size > pick.walls.length) wallLines = all.filter((l) => wallLayers.has(l.layer));
   }
+  // 壁の一部だけが、ほかの物といっしょのレイヤに入っている図面: そのレイヤの中の、壁につながる「何重にも線のある箱」の線を足す
+  if (!mixed && !layers) wallLines = wallLines.concat(partialWalls(all, scores, wallLayers, boxesOf(wallLines, dirs, opt), cols, dirs, opt, pick));
   if (mixed) wallLines = dropRepeats(wallLines, dirs);
   let boxes = dropCrossed(boxesOf(wallLines, dirs, opt));
   boxes = absorbInside(boxes);
   boxes = keepNetworks(boxes, cols, opt);
   if (mixed) boxes = dropStubs(boxes, cols);
   boxes = joinCorners(boxes, cols);
-  const walls = openings ? joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt }) : boxes.map((q) => ({ ...q, openings: [] }));
+  let doors = [];
+  if (openings) {
+    const got = doorsOf(boxes, cols, dirs, all, wallLines, arcs, collectLines(entities, { scale, bounds, isVisible, anyLineType: true }));
+    doors = got.doors;
+    if (got.stubs.length) boxes = joinCorners(absorbInside([...boxes, ...got.stubs]), cols);
+  }
+  const walls = openings ? joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes: findSashes(all, dirs) }) : boxes.map((q) => ({ ...q, openings: [] }));
   const k = 1 / scale;
   return {
     walls: walls.map((q) => {
@@ -451,6 +462,195 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
     scores,
     mixed,
   };
+}
+
+/** 引違い窓: 同じ長さの2枚のガラスの線が、少しずれた2つの列に、左右に並ぶ。 */
+function findSashes(all, dirs) {
+  const out = [];
+  dirs.forEach((deg, fi) => {
+    const S = mergeCollinear(toFrame(all.filter((l) => l.len > 250 && l.len < 1800), deg).segs).filter((q) => q.b - q.a > 350 && q.b - q.a < 1700);
+    const grid = new Grid(500);
+    for (const q of S) grid.add(q, q.a, q.d, q.a, q.d);
+    for (const p of S) {
+      for (const q of grid.find(p.b - 90, p.d - 70, p.b + 90, p.d + 70)) {
+        const step = Math.abs(p.d - q.d), lp = p.b - p.a, lq = q.b - q.a;
+        if (step < 12 || step > 70 || Math.abs(q.a - p.b) > 90 || Math.abs(lp - lq) > 0.12 * lp) continue;
+        const a = p.a, b = q.b, d0 = Math.min(p.d, q.d), d1 = Math.max(p.d, q.d);
+        const same = out.find((o) => o.fi === fi && Math.abs(o.a - a) < 60 && Math.abs(o.b - b) < 60 && Math.abs(o.d0 - d0) < 120);
+        const diff = Math.abs(lp - lq) / lp;
+        if (same) {
+          same.n += 1;
+          same.diff = Math.min(same.diff, diff);
+        } else out.push({ fi, a, b, d0, d1, n: 1, diff });
+      }
+    }
+  });
+  // 重なる候補は、2枚の長さがよくそろうものを選ぶ(窓のわきの壁の線と、組にしてしまうのを防ぐ)
+  const pick = [];
+  for (const o of out.sort((p, q) => p.diff - q.diff || q.n - p.n)) if (!pick.some((p) => p.fi === o.fi && Math.abs(p.d0 - o.d0) < 200 && Math.min(p.b, o.b) - Math.max(p.a, o.a) > 100)) pick.push(o);
+  return pick;
+}
+
+/** 扉の円弧の中心と、弧の端を結ぶ線(開いた扉・閉じた扉の線)を除く。 */
+function withoutLeaves(lines, arcs) {
+  if (!arcs.length) return lines;
+  const grid = new Grid(1000);
+  for (const k of arcs) grid.add(k, k.cx, k.cy, k.cx, k.cy);
+  const at = (x, y, p) => Math.hypot(x - p[0], y - p[1]) < 45;
+  // 同じ長さの線が、壁の厚みだけ離れて並ぶもの(扉のすぐ横にある短い壁の両面)は、開いた扉ではないので残す
+  const mid = new Grid(1000);
+  for (const l of lines) if (l.len >= 230 && l.len <= 1800) mid.add(l, (l.x1 + l.x2) / 2, (l.y1 + l.y2) / 2, (l.x1 + l.x2) / 2, (l.y1 + l.y2) / 2);
+  const isWallPair = (l) => {
+    const ux = (l.x2 - l.x1) / l.len, uy = (l.y2 - l.y1) / l.len, mx = (l.x1 + l.x2) / 2, my = (l.y1 + l.y2) / 2;
+    return [...mid.find(mx - 220, my - 220, mx + 220, my + 220)].some((q) => {
+      if (q === l || q.layer !== l.layer || Math.abs(q.len - l.len) > 5) return false;
+      const dx = (q.x1 + q.x2) / 2 - mx, dy = (q.y1 + q.y2) / 2 - my, gap = Math.abs(dy * ux - dx * uy);
+      return gap > 75 && gap < 220 && Math.abs(dx * ux + dy * uy) < 5 && Math.abs(ux * (q.y2 - q.y1) - uy * (q.x2 - q.x1)) < 5;
+    });
+  };
+  return lines.filter((l) => {
+    if (l.len < 230 || l.len > 3400) return true;
+    // 1本の線が、背中合わせの2枚の扉を兼ねているとき
+    const mx = (l.x1 + l.x2) / 2, my = (l.y1 + l.y2) / 2;
+    for (const k of grid.find(mx - 45, my - 45, mx + 45, my + 45)) if (at(mx, my, [k.cx, k.cy]) && Math.abs(l.len - 2 * k.r) < 90 && [k.p, k.q].some((p) => at(l.x1, l.y1, p) || at(l.x2, l.y2, p))) return false;
+    for (const [cx, cy, x, y] of [[l.x1, l.y1, l.x2, l.y2], [l.x2, l.y2, l.x1, l.y1]]) for (const k of grid.find(cx - 45, cy - 45, cx + 45, cy + 45)) if (at(cx, cy, [k.cx, k.cy]) && (at(x, y, k.p) || at(x, y, k.q))) return isWallPair(l);
+    return true;
+  });
+}
+
+/** 壁のレイヤに選ばれなかったレイヤから、壁らしい箱(仕上げ・下地・躯体の線が3本以上)で、見つけた壁や柱につながるものの線を集める。 */
+function partialWalls(all, scores, wallLayers, base, cols, dirs, opt, pick) {
+  const cand = scores.filter((s) => !wallLayers.has(s.layer) && s.long >= 8000 && s.paired >= 0.42 && s.repeat <= 0.3 && s.straight > 0.5 && s.run >= 900 && s.run <= MAX_RUN && s.fill < 0.4 && !(pick.namedOk && NOT_WALL_NAME.test(s.name)) && !WINDOW_NAME.test(s.name));
+  const out = [];
+  for (const s of cand) {
+    const lines = all.filter((l) => l.layer === s.layer && l.len >= 40);
+    const boxes = boxesOf(lines, dirs, opt).filter((q) => q.d1 - q.d0 >= 80 && q.b - q.a >= 100);
+    const items = [...base.map((q) => ({ pts: q.pts, base: true })), ...cols.map((c) => ({ pts: c.poly, base: true })), ...boxes.map((q) => ({ pts: q.pts, q }))];
+    const grid = new Grid();
+    items.forEach((it) => grid.add(it, ...bboxOf(it.pts, 150)));
+    const strong = (q) => q.n >= 3;
+    const ok = new Set();
+    // 壁・柱から始めて、3本以上の線でできた箱を、順にたどる
+    let wave = items.filter((it) => it.base);
+    while (wave.length) {
+      const next = [];
+      for (const it of wave) for (const p of grid.find(...bboxOf(it.pts, 150))) {
+        if (p.base || ok.has(p) || !strong(p.q) || !touches(it.pts, p.pts, 150)) continue; // 角では、線の端が壁の厚みほど食い違うので、広めに見る
+        ok.add(p);
+        next.push(p);
+      }
+      wave = next;
+    }
+    // 2本だけの箱は、両端が、いま認めた箱につながるときだけ
+    for (const it of items) {
+      if (it.base || ok.has(it) || strong(it.q)) continue;
+      const q = it.q;
+      if ([q.a, q.b].every((end) => {
+        const e = boxCorners(q.f, end - 60, end + 60, q.d0, q.d1);
+        return [...grid.find(...bboxOf(e))].some((p) => p !== it && ok.has(p) && touches(e, p.pts, 0));
+      })) it.weak = true;
+    }
+    const use = items.filter((it) => ok.has(it) || it.weak).map((it) => it.q);
+    const found = new Set();
+    for (const f of new Set(use.map((q) => q.f))) {
+      const mine = use.filter((q) => q.f === f);
+      for (const g of f.segs) {
+        let on = 0;
+        for (const q of mine) if (g.d >= q.d0 - 2 && g.d <= q.d1 + 2) on += Math.max(0, Math.min(g.b, q.b) - Math.max(g.a, q.a));
+        if (on > 0.5 * (g.b - g.a)) found.add(g.l);
+      }
+    }
+    out.push(...found);
+  }
+  return out;
+}
+
+/** 扉の印から、扉の位置を決める。扉のわきの壁が短すぎて拾えていないときは、その壁を補う。 */
+function doorsOf(boxes, cols, dirs, all, wallLines, arcs, every) {
+  const frames = dirs.map((deg, fi) => ({ ...toFrame([], deg), fi }));
+  for (const q of boxes) frames[q.fi].f = q.f;
+  const grid = new Grid(1000);
+  for (const l of all) grid.add(l, Math.min(l.x1, l.x2), Math.min(l.y1, l.y2), Math.max(l.x1, l.x2), Math.max(l.y1, l.y2));
+  const leaves = new Grid(1000); // 開いた扉の線は、点線・破線で描かれていることもある
+  for (const l of every) if (l.len > 230 && l.len < 2200) leaves.add(l, Math.min(l.x1, l.x2), Math.min(l.y1, l.y2), Math.max(l.x1, l.x2), Math.max(l.y1, l.y2));
+  const wallSet = new Set(wallLines);
+  const byFi = frames.map((f) => boxes.filter((q) => q.fi === f.fi));
+  const solid = (fi, s0, s1, d) => {
+    if (s1 <= s0) return 0;
+    let n = 0;
+    for (const q of byFi[fi]) if (d > q.d0 - 130 && d < q.d1 + 130) n = Math.max(n, Math.min(q.b, s1) - Math.max(q.a, s0));
+    return Math.max(0, n) / (s1 - s0);
+  };
+  const face = (fi, s, sign, d) => {
+    const f = frames[fi], s0 = Math.min(s + sign * 10, s + sign * 60), s1 = Math.max(s + sign * 10, s + sign * 60);
+    for (const l of grid.find(...bboxOf(boxCorners(f, s0, s1, d - 320, d + 320)))) {
+      if (angDiff(l.a, f.deg) > 0.5) continue;
+      const p = l.x1 * f.c + l.y1 * f.n, q = l.x2 * f.c + l.y2 * f.n, e = (-(l.x1 + l.x2) * f.n + (l.y1 + l.y2) * f.c) / 2;
+      if (Math.abs(e - d) < 320 && Math.min(Math.max(p, q), s1) - Math.max(Math.min(p, q), s0) > 15) return true;
+    }
+    return false;
+  };
+  const doors = findDoors(arcs, { frames, findLines: (...b) => leaves.find(...b), solid, face });
+  const solids = new Grid();
+  for (const q of boxes) solids.add(q, ...bboxOf(q.pts, 5));
+  for (const c of cols) solids.add({ pts: c.poly, col: true }, ...bboxOf(c.poly, 5));
+  const stubs = [];
+  for (const o of doors) {
+    if (o.cut) continue;
+    const f = frames[o.fi];
+    const row = byFi[o.fi].filter((q) => o.d > q.d0 - 130 && o.d < q.d1 + 130);
+    const left = row.find((q) => q.b > o.a - 200 && q.b < o.a + 130), right = row.find((q) => q.a < o.b + 200 && q.a > o.b - 130);
+    if (left && right) continue;
+    // 扉の両わきの、壁の面の線(扉の面に近いもの)から、壁の厚みを決める
+    let band = left ?? right;
+    if (!band) {
+      const find = (onlyWall) => {
+        const ds = [];
+        for (const [s0, s1] of [[o.a - 90, o.a - 10], [o.b + 10, o.b + 90]]) {
+          const box = bboxOf(boxCorners(f, s0, s1, o.d - 330, o.d + 330));
+          for (const l of grid.find(...box)) {
+            if ((onlyWall && !wallSet.has(l)) || angDiff(l.a, f.deg) > 0.5) continue;
+            const p = l.x1 * f.c + l.y1 * f.n, q = l.x2 * f.c + l.y2 * f.n, d = (-(l.x1 + l.x2) * f.n + (l.y1 + l.y2) * f.c) / 2;
+            if (Math.min(Math.max(p, q), s1) - Math.max(Math.min(p, q), s0) > 15 && Math.abs(d - o.d) < 320) ds.push(d);
+          }
+        }
+        ds.sort((p, q) => p - q);
+        let i = ds.findIndex((d) => Math.abs(d - o.d) < 130), j = i;
+        if (i < 0) return null;
+        while (i > 0 && ds[i] - ds[i - 1] <= 230 && ds[j] - ds[i - 1] <= 320) i--;
+        while (j < ds.length - 1 && ds[j + 1] - ds[j] <= 230 && ds[j + 1] - ds[i] <= 320) j++;
+        return ds[j] - ds[i] < 50 ? null : { d0: ds[i], d1: ds[j] };
+      };
+      band = find(true) ?? find(false) ?? (o.leaf ? { d0: o.d - 50, d1: o.d + 50, guess: true } : null);
+      if (!band) continue;
+    }
+    const mine = [];
+    for (const [has, s, sign] of [[left, o.a, -1], [right, o.b, 1]]) {
+      if (has) continue;
+      const probe = boxCorners(f, Math.min(s, s + sign * 700), Math.max(s, s + sign * 700), band.d0 - 15, band.d1 + 15);
+      let best = null;
+      for (const p of solids.find(...bboxOf(probe))) {
+        if (p.fi === o.fi || !touches(probe, p.pts, 0)) continue;
+        const vs = p.pts.map(([x, y]) => x * f.c + y * f.n), lo = Math.min(...vs), hi = Math.max(...vs);
+        const g = sign > 0 ? lo - s : s - hi, depth = hi - lo;
+        if (g > -130 - (p.col ? 0 : depth) && (best === null || g < best.g)) best = { g, end: s + sign * (Math.max(g, 0) + (p.col ? 60 : Math.min(depth, 420))) };
+      }
+      if (!best || (band.guess && best.g > 150)) continue;
+      if (best.g > 150) {
+        // 離れているときは、間に壁の面の線があるときだけ
+        const m = s + (sign * best.g) / 2, box = bboxOf(boxCorners(f, m - 5, m + 5, band.d0 - 5, band.d1 + 5));
+        if (![...grid.find(...box)].some((l) => {
+          const p = l.x1 * f.c + l.y1 * f.n, q = l.x2 * f.c + l.y2 * f.n, d = (-(l.x1 + l.x2) * f.n + (l.y1 + l.y2) * f.c) / 2;
+          return angDiff(l.a, f.deg) < 0.5 && Math.min(p, q) < m && Math.max(p, q) > m && d > band.d0 - 5 && d < band.d1 + 5;
+        })) continue;
+      }
+      const a = Math.min(s, best.end), b = Math.max(s, best.end), g = f.f ?? f;
+      mine.push({ d0: band.d0, d1: band.d1, n: 2, a, b, f: g, fi: o.fi, pts: boxCorners(g, a, b, band.d0, band.d1), stub: true });
+    }
+    // 両わきがそろうときだけ、補う(片側だけの壁は、扉にならない)
+    if ((left || right ? 1 : 0) + mine.length >= 2) stubs.push(...mine);
+  }
+  return { doors, stubs };
 }
 
 /** 同じ間隔(150〜400mm)で4本以上並ぶ、同じくらいの長さの短い線(階段の段・棚)を除く。 */
@@ -628,11 +828,13 @@ function joinCorners(boxes, cols) {
 }
 
 /** 同じ列に並ぶ箱を、すき間を開口(扉・窓)として、1枚の壁にまとめる。 */
-function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt }) {
+function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes = [] }) {
   // 開口の証拠にする線・円弧(壁のレイヤ以外も含む)
   const winLayers = new Set(pick.windows), doorLayers = new Set(pick.doors);
   const ev = new Grid(1000);
   for (const l of all) if (l.len < 6000) ev.add(l, Math.min(l.x1, l.x2), Math.min(l.y1, l.y2), Math.max(l.x1, l.x2), Math.max(l.y1, l.y2));
+  const owner = new Map(); // 扉の円弧・開いた扉の線 → その扉
+  for (const o of doors) for (const i of o.ids) owner.set(i, o);
   const arcs = new Grid(1000);
   for (const e of entities) {
     if (!e || e.type !== "ARC" || !isVisible(e)) continue;
@@ -656,12 +858,13 @@ function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, 
       // いまの終わりから先で、面のそろう、いちばん近い箱
       let next = null;
       for (const q of rows) {
-        if (used.has(q) || q.fi !== w.fi || q.a < w.b - 5) continue;
+        if (used.has(q) || q.fi !== w.fi || q.b <= w.b + 5 || q.a < w.a) continue; // 角で延ばした分だけ重なる箱も、続きとしてつなぐ
         if (q.a - w.b > opt.maxOpening) continue;
         const ov = Math.min(q.d1, w.d1) - Math.max(q.d0, w.d0);
         const tw = w.d1 - w.d0, tq = q.d1 - q.d0;
         if (ov < 0.6 * Math.min(tw, tq)) continue;
-        if (!next || q.a < next.a) next = q;
+        const same = (p) => Math.abs(p.d0 - w.d0) <= 25 && Math.abs(p.d1 - w.d1) <= 25;
+        if (!next || Math.max(q.a, w.b) < Math.max(next.a, w.b) || (Math.max(q.a, w.b) === Math.max(next.a, w.b) && same(q) && !same(next))) next = q;
       }
       if (!next) break;
       const sameFace = Math.abs(next.d0 - w.d0) <= 25 && Math.abs(next.d1 - w.d1) <= 25;
@@ -683,7 +886,7 @@ function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, 
         return [...wallGrid.find(...bboxOf(e))].some((p) => !p.col && p.fi !== w.fi && p.b - p.a > 800 && touches(e, p.pts, 0));
       };
       const between = atWall(w.b) && atWall(next.a);
-      const type = openingType(w.f, w.b, next.a, Math.min(w.d0, next.d0), Math.max(w.d1, next.d1), { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between });
+      const type = openingType(w.f, w.b, next.a, Math.min(w.d0, next.d0), Math.max(w.d1, next.d1), { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between, doors, owner, fi: w.fi });
       if (!type) break;
       const o = { a: w.b, b: next.a, type };
       if (sameFace) {
@@ -714,7 +917,7 @@ function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, 
       }
       if (hit < 500 || hit > reach) continue;
       const a = sign > 0 ? s : s - hit, b = sign > 0 ? s + hit : s;
-      const type = openingType(w.f, a, b, w.d0, w.d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between: false, strict: true });
+      const type = openingType(w.f, a, b, w.d0, w.d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between: false, strict: true, doors, owner, fi: w.fi });
       if (!type) continue;
       // 同じ所を、向かい側の壁からも開口にしない
       const m = (w.d0 + w.d1) / 2;
@@ -723,24 +926,42 @@ function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, 
       w.openings.push({ a, b, type });
       w[end] = sign > 0 ? b : a;
     }
+    // 扉の所も切れずに続いている壁は、扉の幅だけ切り抜く
+    for (const o of doors) {
+      if (!o.cut || o.fi !== w.fi || o.d < w.d0 - 130 || o.d > w.d1 + 130 || o.a < w.a - 30 || o.b > w.b + 30) continue;
+      const a = Math.max(o.a, w.a), b = Math.min(o.b, w.b);
+      if (!w.openings.some((p) => Math.min(p.b, b) - Math.max(p.a, a) > 0)) w.openings.push({ a, b, type: "door" });
+    }
+    // 引違い窓の線が中にある壁は、窓として抜く
+    for (const o of sashes) {
+      if (o.fi !== w.fi || o.d0 < w.d0 - 2 || o.d1 > w.d1 + 2 || o.a < w.a - 60 || o.b > w.b + 60) continue;
+      const a = Math.max(o.a, w.a), b = Math.min(o.b, w.b);
+      if (!w.openings.some((p) => Math.min(p.b, b) - Math.max(p.a, a) > 0)) w.openings.push({ a, b, type: "window" });
+    }
     w.openings.sort((p, q) => p.a - q.a);
   }
   return out;
 }
 
 /** すき間が、窓か扉か、ただの通り抜けか、開口でないかを決める。 */
-function openingType(f, a, b, d0, d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed, between, strict = false }) {
+function openingType(f, a, b, d0, d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed, between, strict = false, doors, owner, fi }) {
   const w = b - a;
   if (w < 250) return "gap"; // 目地・小さなすき間
+  const mine = (o) => o.fi === fi && o.d > d0 - 150 && o.d < d1 + 150 && o.a > a - 150 && o.b < b + 150;
+  const sum = doors.reduce((n, o) => n + (mine(o) ? o.b - o.a : 0), 0);
+  if (sum > w * (strict ? 0.75 : 0.3)) return "door";
   const pts = boxCorners(f, a, b, d0 - 30, d1 + 30);
-  let along = 0, win = 0, door = 0, leaf = 0, curve = 0;
+  let along = 0, full = 0, win = 0, door = 0, leaf = 0, curve = 0;
   for (const l of ev.find(...bboxOf(pts, w * 0.2 + 200))) {
     const s1 = l.x1 * f.c + l.y1 * f.n, s2 = l.x2 * f.c + l.y2 * f.n, e1 = -l.x1 * f.n + l.y1 * f.c, e2 = -l.x2 * f.n + l.y2 * f.c;
+    const own = owner.get(l.i); // ほかの扉のものと分かっている線は、証拠にしない
+    if (own && !mine(own)) continue;
     const lo = Math.min(s1, s2), hi = Math.max(s1, s2), el = Math.min(e1, e2), eh = Math.max(e1, e2);
     const inBand = el >= d0 - 40 && eh <= d1 + 40;
     const cover = Math.min(hi, b) - Math.max(lo, a);
     if (inBand && eh - el < 5 && cover > w * 0.35) {
       along += 1;
+      if (cover > w * 0.85) full += 1;
       if (winLayers.has(l.layer)) win += cover / w;
     }
     if (doorLayers.has(l.layer) && lo > a - w - 100 && hi < b + w + 100 && eh > d0 - 60 && el < d1 + 60) door += 1;
@@ -754,11 +975,11 @@ function openingType(f, a, b, d0, d1, { ev, arcs, winLayers, doorLayers, wallLay
     const s = c.x * f.c + c.y * f.n, d = -c.x * f.n + c.y * f.c;
     if ((Math.abs(s - a) < 130 || Math.abs(s - b) < 130) && d > d0 - 130 && d < d1 + 130 && c.r < w * 1.25 + 80) arc = true;
   }
-  if (strict) return leaf > 0 && (arc || curve >= 3) ? "door" : win >= 1.5 ? "window" : null;
-  if (between && along === 0 && w > 700) return null;
+  if (strict) return win >= 1.5 ? "window" : null; // 扉は、円弧から決めた扉(上の doors)だけ
+  if (between && w > 700 && full < 2 && !(arc && leaf > 0)) return null;
   if (win >= 1 && door === 0) return "window";
   if (door > 0 || leaf > 0 || arc || curve >= 4) return "door";
   if (along >= 3) return "window"; // 枠とガラスの線が、すき間を渡っている
-  if (along >= 1) return w > 2000 ? "window" : "door"; // 引戸・三方枠
+  if (along >= 1) return w <= 1500 || full >= 2 ? "door" : null; // 引戸・三方枠・大きな点検口
   return w <= 2100 ? "open" : null; // 何も描かれていない広いすき間は、廊下など
 }
