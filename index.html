@@ -233,6 +233,7 @@
     </form>
   </dialog>
 
+  <input id="wa-other-file" type="file" accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
   <dialog id="wa" class="od">
     <form method="dialog" class="od-body">
       <strong>壁を自動で起こす</strong>
@@ -252,6 +253,11 @@
         <label class="opt"><input id="wa-open" type="checkbox" checked> 扉・窓をあける</label>
         <label class="opt"><input id="wa-col" type="checkbox" checked> 柱も起こす</label>
       </div>
+      <div class="pair">
+        <button id="wa-other" type="button" class="btn">建築図から壁を足す</button>
+        <label id="wa-other-row" class="opt" hidden><input id="wa-other-on" type="checkbox"> 足す</label>
+      </div>
+      <p id="wa-other-msg" class="note"></p>
       <details id="wa-more"><summary>壁のレイヤ(違うときだけ直す)</summary><div id="wa-layers" class="pick-list"></div></details>
       <div class="row">
         <button class="btn" value="cancel" formnovalidate>やめる</button>

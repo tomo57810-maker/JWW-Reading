@@ -4,6 +4,7 @@ import { recognizeWalls } from "../js/wall-recognize.js";
 import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
+import { alignWalls, mergeWalls } from "../js/wall-merge.js";
 import { findArcs } from "../js/door-arcs.js";
 import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
 import { EditStore, transformEntity } from "../js/edits.js";
@@ -222,4 +223,34 @@ test("扉の円弧: 短い線に分かれた円弧から扉を見つけ、扉の
   assert.ok(side && side.type === "door" && Math.abs(side.b - side.a - 600) < 40, JSON.stringify(ops));
   const top = ops.find((o) => !o.v && Math.abs(o.y - 10.75) < 0.3 && o.b - o.a > 2800);
   assert.ok(top && top.type === "door", JSON.stringify(ops));
+});
+
+test("ガラスの壁: 壁から壁まで続く枠とガラスの線は、自動ドアの所も含めて、ガラスの開口にする", () => {
+  const out = [...room(0, 0, 90, 60), ...room(-60, 0, -10, 60)];
+  const hl = (x1, x2, y) => out.push(L(x1, y, x2, y, "枠"));
+  for (const [a, b] of [[0, 30], [55, 90]]) for (const y of [30, 30.5, 31]) hl(a, b, y); // 枠2本と、ガラス
+  hl(29, 56, 29.2); hl(29, 56, 28.7); // 自動ドアの戸
+  const r = recognizeWalls(out, { scale: 100, layers: ["壁"] });
+  const g = r.walls.filter((w) => w.openings.some((o) => o.type === "glass"));
+  assert.equal(g.length, 1, JSON.stringify(g));
+  assert.equal(g[0].openings.length, 3);
+  assert.ok(Math.abs(g[0].openings.at(-1).b - g[0].openings[0].a - 9000) < 20);
+});
+
+test("建築図から壁を足す: 柱の並びで位置と縮尺を合わせ、足りない壁と扉だけを足す", () => {
+  const grid = [[0, 0], [60, 0], [130, 0], [0, 50], [60, 50], [130, 50]].map(([x, y]) => ({ poly: [[x, y], [x + 7, y], [x + 7, y + 7], [x, y + 7]] }));
+  const W = (x1, y1, x2, y2, openings = []) => ({ x1, y1, x2, y2, thick: 150, openings });
+  const base = { walls: [W(0, 0, 130, 0), W(0, 50, 130, 50), W(0, 0, 0, 50)], columns: grid };
+  const half = (v, d) => v / 2 + d; // 1/200 の図面。位置もずれている
+  const conv = (w) => ({ ...w, x1: half(w.x1, 40), y1: half(w.y1, -25), x2: half(w.x2, 40), y2: half(w.y2, -25) });
+  const other = { walls: [...base.walls, W(90, 0, 90, 50, [{ a: 1000, b: 1900, type: "door" }])].map(conv), columns: grid.map((c) => ({ poly: c.poly.map(([x, y]) => [half(x, 40), half(y, -25)]) })) };
+  other.walls[0] = { ...other.walls[0], openings: [{ a: 3000, b: 3900, type: "door" }] };
+  const at = alignWalls(base, 100, other, 200);
+  assert.ok(at && at.cols === 6 && at.match > 0.95, JSON.stringify(at));
+  const m = mergeWalls(base, 100, other, 200, at);
+  assert.equal(m.added, 1);
+  assert.equal(m.opened, 1);
+  assert.equal(m.columns.length, 6);
+  const w = m.walls.at(-1);
+  assert.ok(Math.abs(w.x1 - 90) < 0.02 && Math.abs(w.y2 - 50) < 0.02 && w.openings[0].type === "door", JSON.stringify(w));
 });

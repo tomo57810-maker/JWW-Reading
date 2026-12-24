@@ -28,6 +28,13 @@ export function findArcs(entities, { scale, isVisible = () => true }) {
     }
     sweep = Math.abs((sweep * 180) / Math.PI);
     if (sweep >= 78 && sweep <= 98) push(cx, cy, r, a, c, I);
+    else if (sweep >= 172 && sweep <= 188) {
+      // 180度開く扉(防火戸など): 半円を、2つの4分の1の円弧として調べる(閉じた側は、壁の様子で決まる)
+      const t = Math.atan2(b[1] - cy, b[0] - cx), u = Math.atan2(a[1] - cy, a[0] - cx), s = Math.sin(t - u) > 0 ? 1 : -1;
+      const m = [cx + r * Math.cos(u + (s * Math.PI) / 2), cy + r * Math.sin(u + (s * Math.PI) / 2)];
+      push(cx, cy, r, a, m, I);
+      push(cx, cy, r, m, c, I);
+    }
   };
   for (let i = 0; i < entities.length; i++) {
     const e = entities[i];

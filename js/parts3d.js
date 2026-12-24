@@ -283,7 +283,7 @@ function buildWall(part, scale, P, out, solids, meta) {
     .map((o) => {
       const a = Math.max(0, o.a / scale), b = Math.min(L, o.b / scale);
       const lo = o.type === "window" ? clampTop(part.sill ?? WALL_DEFAULTS.sill) : z0;
-      const hi = clampTop(o.type === "window" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop));
+      const hi = clampTop(o.type === "window" || o.type === "glass" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop));
       return { a, b, lo, hi: Math.max(lo, hi), type: o.type };
     })
     .filter((o) => o.b - o.a > 1e-6 && o.hi > o.lo)
@@ -315,7 +315,7 @@ function buildWall(part, scale, P, out, solids, meta) {
     // 窓ガラス・扉
     if (o.type !== "open") {
       const p = at(o.a, 0), q = at(o.b, 0);
-      out.quads.push({ c: [P(...p, o.lo), P(...q, o.lo), P(...q, o.hi), P(...p, o.hi)], ...meta, mat: o.type === "window" ? "glass" : "door" });
+      out.quads.push({ c: [P(...p, o.lo), P(...q, o.lo), P(...q, o.hi), P(...p, o.hi)], ...meta, mat: o.type === "window" || o.type === "glass" ? "glass" : "door" });
     }
     s = Math.max(s, o.b);
   }

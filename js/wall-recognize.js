@@ -447,6 +447,7 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
     if (got.stubs.length) boxes = joinCorners(absorbInside([...boxes, ...got.stubs]), cols);
   }
   const walls = openings ? joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes: findSashes(all, dirs) }) : boxes.map((q) => ({ ...q, openings: [] }));
+  if (openings && !mixed) walls.push(...findScreens({ all, every: collectLines(entities, { scale, bounds, isVisible, anyLineType: true }), walls, cols, dirs, wallLayers }));
   const k = 1 / scale;
   return {
     walls: walls.map((q) => {
@@ -462,6 +463,109 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
     scores,
     mixed,
   };
+}
+
+/**
+ * 壁のレイヤにない、壁と壁の間の仕切り:
+ *  - ガラスの壁(風除室・玄関。枠2本とガラスの線が、自動ドアの所で切れながら、壁から壁まで続く)→ 全体をガラスの開口にした壁
+ *  - 壁の続きの2本線(扉のない出入口の、上の垂れ壁)→ 通り抜けの開口にした壁
+ */
+function findScreens({ all, every: lines0, walls, cols, dirs, wallLayers }) {
+  const solids = new Grid();
+  for (const q of walls) {
+    const pts = boxCorners(q.f, q.a, q.b, q.d0, q.d1);
+    solids.add({ pts, q }, ...bboxOf(pts));
+  }
+  for (const c of cols) solids.add({ pts: c.poly }, ...bboxOf(c.poly));
+  const byLayer = new Map();
+  for (const l of lines0) { // 垂れ壁は、点線・破線で描かれていることが多い
+    if (wallLayers.has(l.layer) || l.len < 40) continue;
+    if (!byLayer.has(l.layer)) byLayer.set(l.layer, []);
+    byLayer.get(l.layer).push(l);
+  }
+  const out = [];
+  dirs.forEach((deg, fi) => {
+    const every = toFrame(all.filter((l) => l.len > 150 && l.len < 9000), deg).segs;
+    const rows = new Grid(500);
+    for (const q of every) rows.add(q, q.a, q.d, q.b, q.d);
+    for (const lines of byLayer.values()) {
+      const f = toFrame(lines, deg);
+      if (f.segs.length < 2) continue;
+      const S = mergeCollinear(f.segs).filter((q) => q.b - q.a > 550);
+      // 枠の2本: 両端のそろう、60〜230mm 離れた線
+      const strips = [];
+      const near = new Grid(500);
+      for (const q of S) near.add(q, q.a, q.d, q.a, q.d);
+      for (const p of S) for (const q of near.find(p.a - 40, p.d + 60, p.a + 40, p.d + 230)) {
+        const w = q.d - p.d;
+        if (w < 60 || w > 230 || Math.abs(q.a - p.a) > 40 || Math.abs(q.b - p.b) > 40) continue;
+        const a = Math.min(p.a, q.a), b = Math.max(p.b, q.b);
+        strips.push({ a, b, d0: p.d, d1: q.d });
+      }
+      strips.sort((p, q) => p.a - q.a);
+      const byRow = new Map(); // 同じ列(直角方向の位置が近い)の候補
+      for (const s of strips) for (const k of [-1, 0, 1]) {
+        const r = Math.round(s.d0 / 12) + k;
+        if (!byRow.has(r)) byRow.set(r, []);
+        byRow.get(r).push(s);
+      }
+      // 間に、ガラスの線があるか
+      const isGlass = (s) => {
+        let mid = 0;
+        for (const m of rows.find(s.a, s.d0, s.b, s.d1)) if (m.d > s.d0 + 15 && m.d < s.d1 - 15) mid += Math.max(0, Math.min(m.b, s.b) - Math.max(m.a, s.a));
+        return mid > 0.7 * (s.b - s.a);
+      };
+      const used = new Set();
+      for (const s of strips) {
+        if (used.has(s)) continue;
+        used.add(s);
+        const c = { fi, f, a: s.a, b: s.b, d0: s.d0, d1: s.d1, parts: [s] };
+        for (const q of byRow.get(Math.round(s.d0 / 12)) ?? []) {
+          if (used.has(q) || Math.abs(q.d0 - c.d0) > 12 || Math.abs(q.d1 - c.d1) > 12 || q.a < c.b - 40 || q.a - c.b > 4000) continue;
+          const gap = q.a - c.b;
+          if (gap > 200) {
+            // 自動ドア: 枠のすぐ横を、閉じた戸の線がふさいでいる
+            const cover = [...rows.find(c.b, c.d0 - 300, q.a, c.d1 + 300)].filter((m) => m.d > c.d0 - 300 && m.d < c.d1 + 300).map((m) => [Math.max(m.a, c.b), Math.min(m.b, q.a)]).filter(([x, y]) => y - x > 100).sort((x, y) => x[0] - y[0]);
+            let at = c.b, sum = 0;
+            for (const [x, y] of cover) if (y > at) { sum += y - Math.max(x, at); at = y; }
+            if (sum < 0.8 * gap) continue;
+          }
+          used.add(q);
+          c.parts.push(q);
+          c.b = Math.max(c.b, q.b);
+        }
+        const len = c.b - c.a, m = (c.d0 + c.d1) / 2;
+        if (len > 16000 || (c.parts.length === 1 && len > 9000)) continue;
+        const box = boxCorners(f, c.a + 60, c.b - 60, c.d0, c.d1);
+        const hits = (end) => {
+          const e = boxCorners(f, end - 90, end + 90, c.d0, c.d1);
+          return [...solids.find(...bboxOf(e))].filter((p) => touches(e, p.pts, 0));
+        };
+        const A = hits(c.a), B = hits(c.b);
+        if (!A.length || !B.length) continue;
+        // もう壁がある所(平行な壁の中や、すぐ横)は、足さない
+        if ([...solids.find(...bboxOf(box, 150))].some((p) => p.q && p.q.fi === fi && Math.min(p.q.b, c.b) - Math.max(p.q.a, c.a) > 0.25 * len && p.q.d1 > c.d0 - 120 && p.q.d0 < c.d1 + 120)) continue;
+        if (out.some((o) => o.fi === fi && Math.abs((o.d0 + o.d1) / 2 - m) < 250 && Math.min(o.b, c.b) - Math.max(o.a, c.a) > 0.25 * len)) continue;
+        const inline = [...A, ...B].some((p) => p.q && p.q.fi === fi && Math.abs((p.q.d0 + p.q.d1) / 2 - m) < 100);
+        const glass = c.parts.every(isGlass);
+        let openings;
+        if (glass && len > 1500 && c.d1 - c.d0 < 160) {
+          openings = [];
+          let at = c.a;
+          for (const p of c.parts) {
+            if (p.a - at > 200) openings.push({ a: at, b: p.a, type: "glass" });
+            openings.push({ a: Math.max(p.a, openings.at(-1)?.b ?? p.a), b: p.b, type: "glass" });
+            at = p.b;
+          }
+        } else if (c.parts.length === 1 && inline && len > 700 && len < 4000) openings = [{ a: c.a, b: c.b, type: "open" }];
+        else continue;
+        out.push({ fi, f, a: c.a, b: c.b, d0: c.d0, d1: c.d1, openings });
+      }
+    }
+  });
+  // 階段・溝のふたなど、同じ物が短い間隔でくり返すものは、ガラスの壁ではない
+  const isGlassWall = (q) => q.openings[0].type === "glass";
+  return out.filter((q) => !isGlassWall(q) || !out.some((p) => p !== q && p.fi === q.fi && isGlassWall(p) && Math.abs(p.d0 - q.d0) < 700 && Math.min(p.b, q.b) - Math.max(p.a, q.a) > 0.5 * (q.b - q.a)));
 }
 
 /** 引違い窓: 同じ長さの2枚のガラスの線が、少しずれた2つの列に、左右に並ぶ。 */
@@ -828,6 +932,17 @@ function joinCorners(boxes, cols) {
 }
 
 /** 同じ列に並ぶ箱を、すき間を開口(扉・窓)として、1枚の壁にまとめる。 */
+/** 引戸: 部屋の角までの、人が通る幅のすき間を、ちょうど同じ長さの線(戸)がふさいでいる。 */
+function slidingDoor(f, a, b, d0, d1, ev) {
+  if (b - a < 750 || b - a > 1400) return false;
+  for (const l of ev.find(...bboxOf(boxCorners(f, a, b, d0 - 120, d1 + 120)))) {
+    if (angDiff(l.a, f.deg) > 0.5) continue;
+    const p = l.x1 * f.c + l.y1 * f.n, q = l.x2 * f.c + l.y2 * f.n, d = (-(l.x1 + l.x2) * f.n + (l.y1 + l.y2) * f.c) / 2;
+    if (d > d0 - 120 && d < d1 + 120 && Math.abs(Math.min(p, q) - a) < 45 && Math.abs(Math.max(p, q) - b) < 45) return true;
+  }
+  return false;
+}
+
 function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes = [] }) {
   // 開口の証拠にする線・円弧(壁のレイヤ以外も含む)
   const winLayers = new Set(pick.windows), doorLayers = new Set(pick.doors);
@@ -908,16 +1023,21 @@ function joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, 
     for (const end of ["a", "b"]) {
       const sign = end === "a" ? -1 : 1, s = w[end], reach = 2300;
       const probe = boxCorners(w.f, Math.min(s + sign * 30, s + sign * reach), Math.max(s + sign * 30, s + sign * reach), w.d0 + 10, w.d1 - 10);
-      let hit = Infinity;
+      let hit = Infinity, corner = false;
       for (const p of wallGrid.find(...bboxOf(probe))) {
         if (!touches(probe, p.pts, 0)) continue;
         const vs = p.pts.map(([x, y]) => x * w.f.c + y * w.f.n);
         const near = sign > 0 ? Math.min(...vs) - s : s - Math.max(...vs);
-        if (near < hit) hit = near;
+        if (near < hit) {
+          hit = near;
+          // 相手の壁が、ここで曲がり角になっている(突き抜けていない)
+          const ds = p.pts.map(([x, y]) => -x * w.f.n + y * w.f.c);
+          corner = !p.col && (Math.abs(Math.min(...ds) - w.d0) < 180 || Math.abs(Math.max(...ds) - w.d1) < 180);
+        }
       }
       if (hit < 500 || hit > reach) continue;
       const a = sign > 0 ? s : s - hit, b = sign > 0 ? s + hit : s;
-      const type = openingType(w.f, a, b, w.d0, w.d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between: false, strict: true, doors, owner, fi: w.fi });
+      const type = openingType(w.f, a, b, w.d0, w.d1, { ev, arcs, winLayers, doorLayers, wallLayers, mixed: opt.mixed, between: false, strict: true, doors, owner, fi: w.fi }) ?? (!opt.mixed && corner && slidingDoor(w.f, a, b, w.d0, w.d1, ev) ? "door" : null);
       if (!type) continue;
       // 同じ所を、向かい側の壁からも開口にしない
       const m = (w.d0 + w.d1) / 2;
