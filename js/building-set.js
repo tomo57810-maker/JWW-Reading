@@ -1,8 +1,8 @@
 // 建築図の一式(平面詳細図・天井伏図・建具表・矩計図・断面図)から、いまの図面の3Dに使う寸法を読み取る。
 //   どの図面を使うかは、名前(種類・階・改修前/後)で決める。位置は、部屋番号の文字の並びで合わせる(階のちがう図面とは、部屋番号が合わないので、まちがえない)。
 // 長さは、ことわりのない限り実寸(mm)。
-import { alignWalls, mergeWalls } from "./wall-merge.js";
-import { recognizeWalls } from "./wall-recognize.js";
+import { alignWalls, dropOutside, mergeWalls } from "./wall-merge.js";
+import { findColumns, recognizeWalls } from "./wall-recognize.js";
 
 const half = (s) => String(s ?? "").normalize("NFKC");
 
@@ -132,9 +132,75 @@ export function alignByRooms(baseTexts, otherTexts, { max = 3, min = 4 } = {}) {
   }
   return out;
 }
+/** 部屋番号で合わせた位置を、柱の並びで正確にする(部屋番号は、図面ごとに書く場所が少しちがうため)。A・B: 柱の中心 [[x,y], …](実寸mm) */
+export function refineByColumns(A, B, at, reach = 1200) {
+  const all = [];
+  for (const [px, py] of A) for (const [qx, qy] of B) {
+    const x = px - qx, y = py - qy;
+    if (Math.abs(x - at.dx) < reach && Math.abs(y - at.dy) < reach) all.push([x, y]);
+  }
+  let best = [];
+  for (const p of all) {
+    const near = all.filter((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 80);
+    if (near.length > best.length) best = near;
+  }
+  if (best.length < 4) return at;
+  return { ...at, dx: best.reduce((n, q) => n + q[0], 0) / best.length, dy: best.reduce((n, q) => n + q[1], 0) / best.length };
+}
+const centers = (columns, scale) => columns.map((c) => [0, 1].map((i) => (c.poly.reduce((n, p) => n + p[i], 0) / c.poly.length) * scale));
+
 const boxOf = (ts, pad = 0) => [Math.min(...ts.map((t) => t.x)) - pad, Math.min(...ts.map((t) => t.y)) - pad, Math.max(...ts.map((t) => t.x)) + pad, Math.max(...ts.map((t) => t.y)) + pad];
 
 const toNum = (s) => Number(String(s).replace(/,/g, ""));
+
+/**
+ * 下がり天井: 凡例に「斜線の四角 CH=2200」のように書いてあるとき、同じ斜線が引いてある所を集める。
+ * 戻り値: { boxes: [{ ch, box: [x0,y0,x1,y1], pitch: 斜線の間隔 }], legend: 凡例の文字の集まり }(実寸mm)
+ */
+export function readHatched(entities, scale, texts, phase, isVisible = () => true) {
+  const at = phaseMap(texts), kinds = new Map(), boxes = [], legend = new Set();
+  for (const e of entities) {
+    if (!e || e.type !== "LINE" || !isVisible(e)) continue;
+    const x1 = e.x1 * scale, y1 = e.y1 * scale, x2 = e.x2 * scale, y2 = e.y2 * scale, L = Math.hypot(x2 - x1, y2 - y1);
+    if (L < 60 || L > 6000) continue;
+    const deg = Math.round(((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI + 360) % 180);
+    if (deg % 90 < 20 || deg % 90 > 70) continue;
+    const k = `${e.layer}|${e.color}|${deg}`;
+    if (!kinds.has(k)) kinds.set(k, []);
+    const c = Math.cos((deg * Math.PI) / 180), n = Math.sin((deg * Math.PI) / 180), s = [x1 * c + y1 * n, x2 * c + y2 * n];
+    kinds.get(k).push({ x0: Math.min(x1, x2), y0: Math.min(y1, y2), x1: Math.max(x1, x2), y1: Math.max(y1, y2), d: (-(x1 + x2) * n + (y1 + y2) * c) / 2, s0: Math.min(...s), s1: Math.max(...s) });
+  }
+  const pitchOf = (l) => {
+    const d = l.map((q) => q.d).sort((a, b) => a - b), step = d.slice(1).map((v, i) => v - d[i]).filter((v) => v > 20).sort((a, b) => a - b);
+    return step[step.length >> 1] ?? 0;
+  };
+  const rules = texts.filter((t) => /特記なき|特記無き/.test(t.s));
+  for (const t of texts) {
+    const m = t.s.match(/^CH\s*=?\s*(\d,?\d{3})/i), p = at(t.x, t.y);
+    if (!m || (p && phase && p !== phase)) continue;
+    if (!rules.some((r) => Math.abs(r.x - t.x) < t.h * 40 && Math.abs(r.y - t.y) < t.h * 40)) continue; // 図の中の「CH=」ではなく、凡例のもの
+    for (const list of kinds.values()) {
+      const key = list.filter((q) => q.x1 < t.x && q.x0 > t.x - t.h * 8 && q.y0 > t.y - t.h && q.y1 < t.y + t.h * 2);
+      const pitch = key.length >= 3 ? pitchOf(key) : 0;
+      if (!pitch) continue;
+      legend.add(t);
+      // 同じ斜線のうち、となり合うものを、ひとまとまりにする
+      const rest = list.filter((q) => !key.includes(q) && (at(q.x0, q.y0) ?? phase) === phase).sort((a, b) => a.d - b.d), group = rest.map((_, i) => i);
+      const root = (i) => (group[i] === i ? i : (group[i] = root(group[i])));
+      rest.forEach((a, i) => {
+        for (let j = i + 1; j < rest.length && rest[j].d - a.d < pitch * 1.3; j++) {
+          const b = rest[j];
+          if (b.d - a.d > pitch * 0.5 && Math.min(a.s1, b.s1) - Math.max(a.s0, b.s0) > -pitch * 0.5) group[root(j)] = root(i);
+        }
+      });
+      const sets = new Map();
+      rest.forEach((q, i) => sets.set(root(i), [...(sets.get(root(i)) ?? []), q]));
+      for (const g of sets.values()) if (g.length >= 2) boxes.push({ ch: toNum(m[1]), pitch, box: [Math.min(...g.map((q) => q.x0)), Math.min(...g.map((q) => q.y0)), Math.max(...g.map((q) => q.x1)), Math.max(...g.map((q) => q.y1))] });
+      break;
+    }
+  }
+  return { boxes, legend };
+}
 
 /** 天井伏図の文字から、天井の高さを読む。戻り値: { marks: [{x,y,ch}](ch: mm、直天井は "slab"), base: 特記なき限りの高さ } */
 export function readCeilings(texts, phase) {
@@ -184,13 +250,31 @@ export function readSchedule(texts, phase = "after") {
     return h ? want.test(h.s) : false;
   };
   const out = new Map(), nums = texts.filter((t) => /^\d{1,2},?\d{3}$|^\d{3}$/.test(t.s));
+  const forms = texts.filter((t) => /窓|戸|FIX|ガラリ$/.test(t.s) && t.s.length < 24), panels = texts.filter((t) => /パネル$/.test(t.s) && t.s.length < 16);
+  /** 姿図の寸法: 上から「欄間・中の枠・下の窓」と並び、足すと全体の高さになる3つ。 */
+  const transomOf = (key, H) => {
+    for (const t of texts) if (t.s === key) {
+      const v = nums.concat(texts.filter((q) => /^\d{2}$/.test(q.s))).filter((q) => q.x > t.x - t.h && q.x < t.x + t.h * 2.5 && q.y < t.y && q.y > t.y - t.h * 4.5).sort((p, q) => q.y - p.y).map((q) => toNum(q.s));
+      for (let i = 0; i < v.length; i++) for (let j = i + 1; j < v.length; j++) for (let n = j + 1; n < v.length; n++) if (v[i] + v[j] + v[n] === H && v[j] <= 200 && v[i] < v[n]) return { h: v[i], bar: v[j] };
+    }
+    return null;
+  };
   for (const k of readSymbols(texts)) {
     const row = nums.filter((t) => t.x > k.x + k.h && t.x < k.x + k.h * 9 && Math.abs(t.y - k.y) < k.h * 1.45 && t.h > k.h * 0.75).sort((a, b) => b.y - a.y);
     if (row.length < 2) continue;
     const W = toNum(row[0].s), H = toNum(row[1].s);
     if (row[0].y - row[1].y < k.h * 0.5 || W < 300 || W > 12000 || H < 300 || H > 5000) continue;
     const ok = good(k);
-    if (!out.has(k.key) || (ok && !out.get(k.key).ok)) out.set(k.key, { w: W, h: H, ok });
+    if (out.has(k.key) && (!ok || out.get(k.key).ok)) continue;
+    const size = { w: W, h: H, ok };
+    if (/^A[WG]$/.test(k.type)) {
+      const near = (l) => l.filter((t) => t.x > row[0].x && t.x < k.x + k.h * 17 && Math.abs(t.y - k.y) < k.h * 1.45).sort((a, b) => Math.abs(a.y - k.y) - Math.abs(b.y - k.y))[0]?.s ?? "";
+      const f = near(forms), top = /欄間|ガラリ付/.test(f) ? transomOf(k.key, H) : null;
+      const form = /引違|引き違|片引/.test(f) ? "slide" : /辷|滑|開き/.test(f) ? "swing" : /嵌め殺し|はめ殺し|FIX/.test(f) ? "fix" : /ガラリ/.test(f) ? "louver" : null;
+      if (form) size.form = form;
+      if (top) size.transom = { ...top, kind: /ガラリ/.test(f) ? "louver" : near(panels) ? "panel" : "glass" };
+    }
+    out.set(k.key, size);
   }
   return out;
 }
@@ -318,6 +402,7 @@ export function findRooms(walls, columns, scale) {
     return n;
   };
   if (!fat[0]) flood(0, -1); // 建物の外
+  const outer = label.slice();
   for (let i = 0; i < N; i++) if (!fat[i] && !label[i]) {
     const id = rooms.length + 1;
     rooms.push({ id, cells: flood(i, id) });
@@ -342,6 +427,37 @@ export function findRooms(walls, columns, scale) {
     return i < 0 || j < 0 || i >= W || j >= H ? 0 : Math.max(0, label[j * W + i]);
   };
   return {
+    /** 点が、建物の外か(壁の中・壁のすぐ横は、まわりで決める)。 */
+    outside(x, y) {
+      const i = Math.floor((x - bx) / c), j = Math.floor((y - by) / c), r = Math.round(300 / c);
+      if (i < 0 || j < 0 || i >= W || j >= H) return true;
+      let out = 0, inn = 0;
+      for (let v = Math.max(0, j - r); v <= Math.min(H - 1, j + r); v++) for (let u = Math.max(0, i - r); u <= Math.min(W - 1, i + r); u++) {
+        if (outer[v * W + u] < 0) out += 1;
+        else if (outer[v * W + u] > 0) inn += 1;
+      }
+      return out > inn;
+    },
+    /** 四角の辺のうち、同じ部屋の中を通る所(下がり天井の、段の位置)。戻り値: [[x1,y1,x2,y2], …] */
+    steps(id, [x0, y0, x1, y1]) {
+      const out = [], d = c * 1.5;
+      const side = (n, at) => {
+        let from = null;
+        for (let k = 0; k <= n; k++) {
+          const [p, inside, beyond] = k < n ? at(k + 0.5) : [null, false, false];
+          if (p && inside && beyond) from ??= k;
+          else if (from !== null) {
+            const a = at(from)[0], b = at(k)[0];
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 150) out.push([...a, ...b]);
+            from = null;
+          }
+        }
+      };
+      const hit = (x, y) => cellAt(x, y) === id, nx = Math.max(1, Math.round((x1 - x0) / c)), ny = Math.max(1, Math.round((y1 - y0) / c));
+      for (const [y, s] of [[y0, 1], [y1, -1]]) side(nx, (k) => { const x = x0 + ((x1 - x0) * k) / nx; return [[x, y], hit(x, y + s * d), hit(x, y - s * d)]; });
+      for (const [x, s] of [[x0, 1], [x1, -1]]) side(ny, (k) => { const y = y0 + ((y1 - y0) * k) / ny; return [[x, y], hit(x + s * d, y), hit(x - s * d, y)]; });
+      return out;
+    },
     rooms: rooms.map((r) => ({ id: r.id, area: ((count.get(r.id) ?? 0) * c * c) / 1e6 })).filter((r) => r.area >= 0.8),
     /** 点の部屋。壁の上のときは、近くを見る。 */
     at(x, y) {
@@ -351,6 +467,7 @@ export function findRooms(walls, columns, scale) {
       }
       return 0;
     },
+    within: (id, x, y) => cellAt(x, y) === id,
     /** 部屋の中の点を、およそ step おきに。 */
     samples(id, step = 400) {
       const out = [], k = Math.max(1, Math.round(step / c));
@@ -456,7 +573,7 @@ const NO_CEILING = /^(PS|EPS|DS|MS|PDS|EV\d*|ELV|.*階段.*|吹抜け?|.*バル�
  * 戻り値: { list: [{ ch, rects }], written: 高さが書いてあった部屋, general: 「特記なき限り」の部屋, slab: 直天井, unknown: 高さの分からない部屋 }
  */
 export function planCeilings(rooms, sheets, texts) {
-  const out = { list: [], written: 0, general: 0, slab: 0, unknown: 0 };
+  const out = { list: [], written: 0, general: 0, slab: 0, unknown: 0, low: 0 };
   const byRoom = new Map();
   const put = (id, k, v) => {
     if (!byRoom.has(id)) byRoom.set(id, { marks: [], names: [] });
@@ -507,7 +624,25 @@ export function planCeilings(rooms, sheets, texts) {
     } else if (typeof ch === "number") out.written += 1;
     if (ch === "slab") out.slab += 1;
     else if (ch === null) out.unknown += 1;
-    else out.list.push({ ch, rects: rooms.rects(r.id) });
+    let rects = rooms.rects(r.id);
+    // 下がり天井: 斜線の範囲だけを低くし、まわりの天井との間に、段の立ち上がりを付ける
+    for (const s of sheets) for (const l of s.low ?? []) {
+      const box = [...l.box];
+      // 斜線は、角の手前で終わる。壁までのすき間が、斜線の間隔より小さければ、壁まで延ばす
+      for (const [k, sign] of [[0, -1], [1, -1], [2, 1], [3, 1]]) {
+        const x = (box[0] + box[2]) / 2, y = (box[1] + box[3]) / 2, p = (d) => (k % 2 ? [x, box[k] + sign * d] : [box[k] + sign * d, y]);
+        for (let d = 0; d <= l.pitch * 1.6; d += 50) if (!rooms.within(r.id, ...p(d))) {
+          box[k] += sign * d;
+          break;
+        }
+      }
+      const part = rects.map((q) => [Math.max(q[0], box[0]), Math.max(q[1], box[1]), Math.min(q[2], box[2]), Math.min(q[3], box[3])]).filter((q) => q[2] - q[0] > 1 && q[3] - q[1] > 1);
+      if (part.reduce((n, q) => n + (q[2] - q[0]) * (q[3] - q[1]), 0) < 2e5) continue;
+      rects = rects.flatMap((q) => cutRect(q, box));
+      out.list.push({ ch: l.ch, rects: part, low: true, steps: rooms.steps(r.id, box), top: typeof ch === "number" ? ch : null });
+      out.low += 1;
+    }
+    if (typeof ch === "number" && rects.length) out.list.push({ ch, rects });
   }
   return out;
 }
@@ -546,6 +681,8 @@ export function applyDoors(walls, scale, symbols, schedule, sill = 900) {
     o.key = s.key;
     o.sill = win ? sill : 0;
     o.top = o.sill + size.h;
+    if (size.form) o.form = size.form;
+    if (size.transom) o.transom = size.transom;
   }
   // 玄関などの大きなガラスの建具は、図面では何枚かに分かれている。1つの記号を、その幅の中の開口すべてに使う
   const big = symbols.filter((q) => /^SS/.test(q.type) && !usedS.has(q) && schedule.get(q.key)?.w >= 3000);
@@ -591,11 +728,15 @@ export function readSheet(name, model, kind, now) {
   if (k === "section") return { name, kind: k, ...readSection(texts, phase) };
   const at = phaseMap(texts), here = texts.filter((t) => { const p = at(t.x, t.y); return !p || p === phase; });
   const keep = here.filter((t) => ROOM.test(t.s) || NO_CEILING.test(t.s));
-  if (k === "ceiling") return { name, kind: k, texts: keep, ...readCeilings(texts, phase), dark: darkAreas(model.entities, scale) };
+  const pillars = () => findColumns(model.entities, { scale, isVisible }).map((c) => [0, 1].map((i) => c.poly.reduce((n, p) => n + p[i], 0) / c.poly.length));
+  if (k === "ceiling") {
+    const hatched = readHatched(model.entities, scale, texts, phase, isVisible);
+    return { name, kind: k, texts: keep, ...readCeilings(texts.filter((t) => !hatched.legend.has(t)), phase), low: hatched.boxes, pillars: pillars(), dark: darkAreas(model.entities, scale) };
+  }
   const symbols = readSymbols(here).map(({ key, type, x, y }) => ({ key, type, x, y }));
   const names = new Map();
   for (const g of model.groups ?? []) for (const l of g.layers) if (l.key !== null) names.set(l.key, l.name || l.key);
-  return { name, kind: k, texts: keep, symbols, scale, walls: k === "detail" ? recognizeWalls(model.entities, { scale, isVisible, names }) : null };
+  return { name, kind: k, texts: keep, symbols, scale, pillars: k === "plan" ? pillars() : [], walls: k === "detail" ? recognizeWalls(model.entities, { scale, isVisible, names }) : null };
 }
 
 const MATCH_OK = 0.85; // 壁の一致がこれより低い図面は、別の階のことが多い
@@ -626,11 +767,11 @@ export function fitSet(sheets, base, scale, texts) {
     if (s.kind !== "plan" && s.kind !== "ceiling") continue;
     const list = alignByRooms(out.texts, s.texts);
     if (!list.length) out.lost.push(s.name);
-    for (const a of list) {
-      const box = [a.box[0] - PAD, a.box[1] - PAD, a.box[2] + PAD, a.box[3] + PAD];
+    for (const rough of list) {
+      const a = refineByColumns(centers(base.columns, scale), s.pillars, rough), box = [a.box[0] - PAD, a.box[1] - PAD, a.box[2] + PAD, a.box[3] + PAD];
       const move = (t) => ({ ...t, x: t.x + a.dx, y: t.y + a.dy }), inside = (t) => t.x > box[0] && t.x < box[2] && t.y > box[1] && t.y < box[3];
       if (s.symbols) out.symbols.push(...s.symbols.map(move).filter(inside));
-      if (s.kind === "ceiling") out.ceilings.push({ base: s.base, marks: s.marks.map(move).filter(inside), dark: s.dark.map((p) => p.map(([x, y]) => [x + a.dx, y + a.dy])), box });
+      if (s.kind === "ceiling") out.ceilings.push({ base: s.base, marks: s.marks.map(move).filter(inside), low: s.low.map((l) => ({ ...l, box: [l.box[0] + a.dx, l.box[1] + a.dy, l.box[2] + a.dx, l.box[3] + a.dy] })), dark: s.dark.map((p) => p.map(([x, y]) => [x + a.dx, y + a.dy])), box });
     }
   }
   return out;
@@ -651,18 +792,39 @@ export function storeyAt(fit, floors) {
   };
 }
 
+/** 扉のない出入口の高さを、両側の天井(低いほう)までにする。扉の高さのままだと、実際にはない垂れ壁ができるため。 */
+export function openToCeiling(walls, scale, list) {
+  const usual = mode(list.filter((l) => !l.low).map((l) => l.ch));
+  if (!usual) return walls;
+  const at = (x, y) => list.find((l) => !l.low && l.rects.some((q) => x >= q[0] && x <= q[2] && y >= q[1] && y <= q[3]))?.ch;
+  return walls.map((w) => {
+    if (!w.openings.some((o) => o.type === "open")) return w;
+    const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+    return { ...w, openings: w.openings.map((o) => {
+      if (o.type !== "open" || o.top) return o;
+      const m = (o.a + o.b) / 2, both = [];
+      for (const side of [1, -1]) for (const far of [300, 800]) {
+        const d = side * (w.thick / 2 + far), ch = at(w.x1 * scale + ux * m - uy * d, w.y1 * scale + uy * m + ux * d);
+        if (ch) both.push(ch);
+      }
+      return { ...o, top: both.length ? Math.min(...both) : usual };
+    }) };
+  });
+}
+
 /** 合わせた結果を使って、いまの図面の壁を直し、天井を作る。r: 起こす壁(recognizeWalls の形)。 */
 export function buildSet(fit, r, scale, sill) {
   let out = { walls: r.walls, columns: r.columns }, added = 0, opened = 0;
   for (const m of fit.merges) {
-    const g = mergeWalls({ ...r, ...out }, scale, m.sheet.walls, m.sheet.scale, m.at);
-    out = { walls: g.walls, columns: g.columns };
-    added += g.added;
+    const g = mergeWalls({ ...r, ...out }, scale, m.sheet.walls, m.sheet.scale, m.at), n = out.walls.length;
+    const base = g.walls.slice(0, n), more = g.added ? dropOutside(base, g.columns, g.walls.slice(n), scale, findRooms(g.walls, g.columns, scale)) : [];
+    out = { walls: [...base, ...more], columns: g.columns };
+    added += more.length;
     opened += g.opened;
   }
   const doors = applyDoors(out.walls, scale, fit.symbols, fit.sizes, sill);
   const ceilings = fit.ceilings.length ? planCeilings(findRooms(out.walls, out.columns, scale), fit.ceilings, fit.texts) : null;
-  return { walls: doors.walls, columns: out.columns, added, opened, matched: doors.matched, ceilings };
+  return { walls: ceilings ? openToCeiling(doors.walls, scale, ceilings.list) : doors.walls, columns: out.columns, added, opened, matched: doors.matched, ceilings };
 }
 
 /** 記号の付いた窓・扉で、いちばん多い高さ(記号の付いていない窓・扉の、はじめの値にする)。 */

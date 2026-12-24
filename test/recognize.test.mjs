@@ -4,8 +4,8 @@ import { recognizeWalls } from "../js/wall-recognize.js";
 import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recognize.js";
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
-import { alignWalls, mergeWalls } from "../js/wall-merge.js";
-import { alignByRooms, applyDoors, chooseFiles, findRooms, floorsOf, kindOf, phaseOf, planCeilings, readCeilings, readSchedule, readSection, textsOf } from "../js/building-set.js";
+import { alignWalls, dropOutside, mergeWalls } from "../js/wall-merge.js";
+import { alignByRooms, applyDoors, chooseFiles, findRooms, floorsOf, kindOf, openToCeiling, phaseOf, planCeilings, readCeilings, readHatched, readSchedule, refineByColumns, readSection, textsOf } from "../js/building-set.js";
 import { findArcs } from "../js/door-arcs.js";
 import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
 import { EditStore, transformEntity } from "../js/edits.js";
@@ -329,6 +329,59 @@ test("建具の記号: 近くて、幅の合う開口に結びつき、開口ご
   const part = { id: "a", kind: "wall", ids: [], seg: [0, 0, 120, 0], thick: 150, openings: r.walls[0].openings, z0: 0, h: 4000, doorTop: 2000 };
   const door = buildScene([part], [], { scale: 100 }).quads.find((q) => q.mat === "door");
   assert.equal(Math.max(...door.c.map((p) => p[1])), 2.1);
+});
+
+test("建築図から足す壁: 外壁の外の手すり・両側が外の線・開口だけの壁・壁にはり付いた短い線は、足さない", () => {
+  const base = plan(), keep = [W(120, 50, 180, 50), W(30, 0, 30, 25)]; // 外壁の続き・部屋の中の間仕切り
+  const out = [W(0, 60, 120, 60), W(0, 90, 120, 90), W(90, 10, 90, 40, [{ a: 50, b: 2950, type: "open" }]), W(20, 47, 30, 47), W(5, -7, 25, -7, [{ a: 50, b: 1950, type: "door" }]), W(60, 25, 64, 25)];
+  const added = [...keep, ...out];
+  const got = dropOutside(base, [], added, 100, findRooms([...base, ...added], [], 100));
+  assert.deepEqual(got, keep);
+});
+
+test("建具表の窓の形: 引違い・欄間のパネル・高さの内訳を読み、開口に写す", () => {
+  const h = 200, texts = [T("■新設", -100, 9000), T("23a", 0, h, h), T("AW", 0, 0, h), T("2,050", 900, 300, h), T("1,860", 900, 50, h), T("欄間付引違い窓", 1400, 100, h), T("アルミ複合パネル", 2800, 100, h),
+    T("AW-23a", 0, -5000, h), T("560", 150, -5200, h), T("100", 150, -5400, h), T("1,200", 150, -5600, h)];
+  const s = readSchedule(texts, "after").get("AW-23a");
+  assert.deepEqual([s.h, s.form, s.transom], [1860, "slide", { h: 560, bar: 100, kind: "panel" }]);
+  const r = applyDoors(plan(), 100, [{ key: "AW-23a", type: "AW", x: 3000, y: 6800 }], new Map([["AW-23a", s]]), 1000);
+  assert.equal(r.walls[1].openings[0].form, "slide");
+});
+
+test("3D: 引違い窓は、枠と、前後にずれた2枚の戸になる。欄間がパネルなら、ガラスは下だけ", () => {
+  const o = { a: 1000, b: 3000, type: "window", sill: 1000, top: 2860, form: "slide", transom: { h: 560, bar: 100, kind: "panel" } };
+  const s = buildScene([{ id: "a", kind: "wall", ids: [], seg: [0, 0, 60, 0], thick: 150, openings: [o], z0: 0, h: 4000 }], [], { scale: 100 });
+  const glass = s.quads.filter((q) => q.mat === "glass"), z = glass.map((q) => q.c[0][2]);
+  assert.equal(glass.length, 2);
+  assert.ok(Math.abs(z[0] - z[1]) > 0.02);
+  assert.ok(Math.max(...glass.flatMap((q) => q.c.map((p) => p[1]))) < 2.2);
+  assert.ok(s.quads.some((q) => q.mat === "frame"));
+});
+
+test("下がり天井: 凡例と同じ斜線の範囲を低くし、まわりの天井との段を付ける", () => {
+  const E = (x1, y1, x2, y2) => ({ type: "LINE", layer: "C", color: 5, line_type: "CONTINUOUS", x1: x1 / 100, y1: y1 / 100, x2: x2 / 100, y2: y2 / 100 }), lines = [];
+  for (let i = 0; i < 3; i++) lines.push(E(28500 + i * 400, 10000, 28700 + i * 400, 10200)); // 凡例
+  for (let x = 300; x + 700 < 5800; x += 400) lines.push(E(x, 4200, x + 700, 4900)); // 窓ぎわの帯
+  const texts = [T("CH=2200", 30000, 10000, 200), T("特記なき限りCH=2600", 30000, 9000, 200)];
+  const hat = readHatched(lines, 100, texts, "after");
+  assert.deepEqual([hat.boxes.length, hat.boxes[0].ch, hat.legend.size], [1, 2200, 1]);
+  const rooms = findRooms(plan(), [], 100), box = [-9000, -9000, 21000, 14000];
+  const c = planCeilings(rooms, [{ marks: [], base: 2600, dark: [], low: hat.boxes, box }], []), low = c.list.filter((l) => l.low);
+  assert.deepEqual([low.length, c.low, low[0].ch, low[0].top], [1, 1, 2200, 2600]);
+  assert.ok(low[0].steps.some((q) => Math.abs(q[1] - 4200) < 60 && q[2] - q[0] > 5000));
+  const part = { id: "c", kind: "ceiling", ids: [], rects: low[0].rects.map(([a, b, x, y]) => [[a, b], [x, b], [x, y], [a, y]].map((p) => p.map((v) => v / 100))), steps: low[0].steps.map((q) => [[q[0] / 100, q[1] / 100], [q[2] / 100, q[3] / 100]]), low: true, top: 2600, z0: 2200, label: "下がり天井" };
+  assert.ok(isValidPart(part));
+  const s = buildScene([part], [], { scale: 100 });
+  assert.ok(s.quads.some((q) => q.mat === "ceilingLow") && s.quads.some((q) => q.mat === "ceilingStep") && s.ceilLines.length >= 4);
+  assert.match(describePart(part), /^下がり天井/);
+});
+
+test("図面の重ね合わせ: 柱の並びで、位置を正確にする。出入口の高さは、両側の天井まで", () => {
+  const A = [[0, 0], [7000, 0], [14000, 0], [0, 6000], [7000, 6000]], B = A.map(([x, y]) => [x - 500, y + 200]);
+  const at = refineByColumns(A, B, { dx: 900, dy: -500 });
+  assert.deepEqual([Math.round(at.dx), Math.round(at.dy)], [500, -200]);
+  const w = openToCeiling([W(60, 0, 60, 50, [{ a: 1000, b: 2000, type: "open" }])], 100, [{ ch: 2700, rects: [[0, 0, 5900, 5000]] }, { ch: 2500, rects: [[6100, 0, 12000, 5000]] }]);
+  assert.equal(w[0].openings[0].top, 2500);
 });
 
 test("天井の部品: 保存でき、形になり、まわりの壁と一緒に動く", () => {

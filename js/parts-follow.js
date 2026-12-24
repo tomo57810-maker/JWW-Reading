@@ -93,6 +93,7 @@ export function movePart(p, xf) {
   }
   for (const k of ["poly", "nodes", "path"]) if (p[k]) out[k] = p[k].map(pt);
   if (p.rects) out.rects = p.rects.map((q) => q.map(pt));
+  if (p.steps) out.steps = p.steps.map((q) => q.map(pt));
   if (!p.nodes && p.thick > 0) out.thick = r6(p.thick * xf.s);
   return out;
 }

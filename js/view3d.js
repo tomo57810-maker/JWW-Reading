@@ -8,6 +8,8 @@ const PIPE_DEFAULT = [30, 111, 217];
 const GLASS = [120, 190, 235];
 const DOOR = [176, 140, 98];
 const CEILING = [246, 243, 232];
+const FRAME = [226, 230, 234]; // 窓の枠・欄間のパネル
+const isCeiling = (kind) => kind.startsWith("ceiling");
 const TUBE_SIDES = 14;
 const TAP_PX = 8; // 指がこれ以上動いたら、タップではなく、回す・動かす操作
 const MAX_TEXTURE = 4096;
@@ -15,7 +17,8 @@ const MAX_TEXTURE = 4096;
 function partColor(s) {
   if (s.mat === "glass") return GLASS;
   if (s.mat === "door") return DOOR;
-  if (s.mat === "ceiling") return CEILING;
+  if (s.mat === "frame") return FRAME;
+  if (s.mat && isCeiling(s.mat)) return CEILING;
   const aci = s.color;
   if (!Number.isInteger(aci) || aci === 7 || aci === 0) return s.kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
   return aciToRgb(aci, false);
@@ -97,7 +100,7 @@ export class View3D {
       ray.setFromCamera(new T.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
       let best = null;
       for (const p of this.pickables) {
-        if (p.kind === "ceiling" && !this.ceiling) continue;
+        if (isCeiling(p.kind) && !this.ceiling) continue;
         const hit = ray.intersectObject(p.mesh, false)[0];
         if (!hit) continue;
         // 壁を透かしているときは、配管を先に選ぶ
@@ -228,8 +231,8 @@ export class View3D {
       const geo = new T.BufferGeometry();
       geo.setAttribute("position", new T.Float32BufferAttribute(g.pos, 3));
       geo.setAttribute("normal", new T.Float32BufferAttribute(g.nor, 3));
-      const clear = g.kind === "glass";
-      const mat = g.kind === "ceiling" ? new T.MeshBasicMaterial({ color: 0xe9e6da, side: T.BackSide }) : new T.MeshStandardMaterial({
+      const clear = g.kind === "glass", flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
+      const mat = flat ? new T.MeshBasicMaterial({ color: low ? 0xdcd5c0 : 0xe9e6da, side: T.BackSide }) : g.kind === "ceilingStep" ? new T.MeshBasicMaterial({ color: 0xcfc7ae, side: T.DoubleSide }) : new T.MeshStandardMaterial({
         color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
         roughness: g.kind === "pipe" ? 0.45 : 0.9, metalness: 0, transparent: clear, opacity: clear ? 0.35 : 1, depthWrite: !clear,
         polygonOffset: g.kind !== "pipe", polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
@@ -238,9 +241,9 @@ export class View3D {
       mesh.userData.kind = g.kind;
       this.partsGroup.add(mesh);
       let top = null;
-      if (g.kind === "ceiling") {
+      if (flat) {
         // 天井: 下(部屋の中)からは、ふつうの面。上からは、部屋の中が見えるように、うすい面
-        const over = new T.Mesh(geo, new T.MeshBasicMaterial({ color: 0x2f7fd6, side: T.FrontSide, transparent: true, opacity: 0.16, depthWrite: false }));
+        const over = new T.Mesh(geo, new T.MeshBasicMaterial({ color: low ? 0xe08a1e : 0x2f7fd6, side: T.FrontSide, transparent: true, opacity: low ? 0.45 : 0.16, depthWrite: false }));
         over.userData.kind = "ceilingTop";
         this.partsGroup.add(over);
         top = over;
@@ -269,6 +272,13 @@ export class View3D {
       this.edges = new T.LineSegments(geo, new T.LineBasicMaterial({ color: 0x4a5260 }));
       this.partsGroup.add(this.edges);
     } else this.edges = null;
+    if (shapes.ceilLines?.length) {
+      const geo = new T.BufferGeometry();
+      geo.setAttribute("position", new T.Float32BufferAttribute(shapes.ceilLines.flat(2), 3));
+      const line = new T.LineSegments(geo, new T.LineBasicMaterial({ color: 0x8a6a2c }));
+      line.userData.kind = "ceilingLine";
+      this.partsGroup.add(line);
+    }
     this.#boundsFrom(shapes);
     this.setXray(this.xray);
     this.setCeiling(this.ceiling);
@@ -282,7 +292,7 @@ export class View3D {
       if (m === this.edges) {
         m.material.transparent = on;
         m.material.opacity = on ? 0.35 : 1;
-      } else if (m.userData.kind === "wall" || m.userData.kind === "door") {
+      } else if (m.userData.kind === "wall" || m.userData.kind === "door" || m.userData.kind === "frame") {
         m.material.transparent = on;
         m.material.opacity = on ? 0.16 : 1;
         m.material.depthWrite = !on;
@@ -295,7 +305,7 @@ export class View3D {
   /** 天井を出す・隠す。 */
   setCeiling(on) {
     this.ceiling = on;
-    for (const m of this.partsGroup?.children ?? []) if (m.userData.kind === "ceiling" || m.userData.kind === "ceilingTop") m.visible = on;
+    for (const m of this.partsGroup?.children ?? []) if (m.userData.kind && isCeiling(m.userData.kind)) m.visible = on;
     this.dirty = true;
   }
 

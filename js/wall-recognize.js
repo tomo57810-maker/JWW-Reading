@@ -355,7 +355,7 @@ export class Grid {
 const bboxOf = (pts, pad = 0) => [Math.min(...pts.map((p) => p[0])) - pad, Math.min(...pts.map((p) => p[1])) - pad, Math.max(...pts.map((p) => p[0])) + pad, Math.max(...pts.map((p) => p[1])) + pad];
 
 /** 柱: 四角の対角線どうしが、中央で交わる(×印)。450〜1300mm角で、縦横の比が1.6以下。 */
-function findColumns(entities, { scale, bounds, isVisible, names }) {
+export function findColumns(entities, { scale, bounds = null, isVisible = () => true, names = new Map() }) {
   // 四角の中に「EV」「PS」などと書いてあるものは、柱でない
   const marks = [];
   for (const e of entities) if (e && e.type === "TEXT" && isVisible(e) && /^\s*(EV|ＥＶ|PS|ＰＳ|EPS|ＥＰＳ|DS|ＤＳ|DW|SK|吹抜|昇降|ELV)/i.test(e.content ?? "")) marks.push([e.x * scale, e.y * scale]);
@@ -446,8 +446,11 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
     doors = got.doors;
     if (got.stubs.length) boxes = joinCorners(absorbInside([...boxes, ...got.stubs]), cols);
   }
-  const walls = openings ? joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes: findSashes(all, dirs) }) : boxes.map((q) => ({ ...q, openings: [] }));
+  const sashes = openings ? findSashes(all, dirs) : [];
+  const walls = openings ? joinOpenings(boxes, cols, entities, { scale, bounds, isVisible, names, all, wallLayers, pick, opt, doors, sashes }) : boxes.map((q) => ({ ...q, openings: [] }));
   if (openings && !mixed) walls.push(...findScreens({ all, every: collectLines(entities, { scale, bounds, isVisible, anyLineType: true }), walls, cols, dirs, wallLayers }));
+  // 窓の中に、前後にずれた2枚の戸の線があれば、引違い窓
+  for (const q of walls) for (const o of q.openings) if (o.type === "window" && sashes.some((s) => s.fi === q.fi && s.d0 > q.d0 - 60 && s.d1 < q.d1 + 60 && Math.min(s.b, o.b) - Math.max(s.a, o.a) > 0.8 * Math.max(o.b - o.a, s.b - s.a))) o.form = "slide";
   const k = 1 / scale;
   return {
     walls: walls.map((q) => {
@@ -455,7 +458,7 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
       return {
         x1: (q.a * f.c - m * f.n) * k, y1: (q.a * f.n + m * f.c) * k, x2: (q.b * f.c - m * f.n) * k, y2: (q.b * f.n + m * f.c) * k,
         thick: Math.round((q.d1 - q.d0) * 10) / 10,
-        openings: q.openings.map((o) => ({ a: Math.round(o.a - q.a), b: Math.round(o.b - q.a), type: o.type })),
+        openings: q.openings.map((o) => ({ a: Math.round(o.a - q.a), b: Math.round(o.b - q.a), type: o.type, ...(o.form ? { form: o.form } : {}) })),
       };
     }),
     columns: cols.map((c) => ({ poly: c.poly.map(([x, y]) => [x * k, y * k]) })),

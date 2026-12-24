@@ -110,7 +110,7 @@ export function mergeWalls(base, baseScale, other, otherScale, { dx, dy }) {
         const at = (s) => (s1 < s2 ? s - s1 : s1 - s);
         const p = Math.max(0, Math.min(at(o.a), at(o.b))), r = Math.min(q.L, Math.max(at(o.a), at(o.b)));
         if (r - p < 400 || walls[i].openings.some((e) => Math.min(e.b, r) - Math.max(e.a, p) > 0)) continue;
-        walls[i].openings.push({ a: Math.round(p), b: Math.round(r), type: o.type });
+        walls[i].openings.push({ ...o, a: Math.round(p), b: Math.round(r) });
         walls[i].openings.sort((e, f) => e.a - f.a);
         opened += 1;
       }
@@ -131,7 +131,7 @@ export function mergeWalls(base, baseScale, other, otherScale, { dx, dy }) {
     }
     if (w.L - s > 350) free.push([s, w.L]);
     for (const [a, b] of free) {
-      const ops = w.openings.map((o) => ({ a: Math.round(Math.max(o.a, a) - a), b: Math.round(Math.min(o.b, b) - a), type: o.type })).filter((o) => o.b - o.a > 100);
+      const ops = w.openings.map((o) => ({ ...o, a: Math.round(Math.max(o.a, a) - a), b: Math.round(Math.min(o.b, b) - a) })).filter((o) => o.b - o.a > 100);
       out.push({ x1: (w.x1 + w.ux * a) * k, y1: (w.y1 + w.uy * a) * k, x2: (w.x1 + w.ux * b) * k, y2: (w.y1 + w.uy * b) * k, thick: w.thick, openings: ops });
     }
   }
@@ -142,4 +142,91 @@ export function mergeWalls(base, baseScale, other, otherScale, { dx, dy }) {
     return x > box[0] && x < box[2] && y > box[1] && y < box[3] && !mine.some((p) => Math.hypot(p.x - x, p.y - y) < 500);
   }).map((c) => ({ poly: c.poly.map(([x, y]) => [(x * otherScale + dx) * k, (y * otherScale + dy) * k]) }));
   return { walls: [...walls, ...out], columns: [...base.columns, ...columns], added: out.length, opened };
+}
+
+/**
+ * 足した壁のうち、建物の壁でないもの(バルコニーの手すり・スロープの立上り・渡り廊下のふちなど)を除く。
+ * 平面図では、どれも壁と同じ2本線なので、場所で見分ける。
+ *   残す: いまの壁の、まっすぐの続き(図面の切れ目・戸の所など)
+ *   除く: ほとんどが開口だけのもの(戸のない出入口・くぼんだ所の戸を2回数えたもの)。柱の仕上げや、流し台の背のように、壁・柱にはり付いた短いもの。
+ *         両側とも建物の外にあるもの。片側が外で、反対側のすぐ内に、平行な壁か柱があるもの(外壁の、さらに外側)
+ * base: いまの図面の壁(用紙mm)、added: 足した壁、rooms: findRooms の結果(base と added の全部で作ったもの)
+ */
+export function dropOutside(base, columns, added, scale, rooms) {
+  const wa = wallsOf({ walls: base }, scale), wb = wallsOf({ walls: added }, scale), polys = columns.map((c) => c.poly.map(([x, y]) => [x * scale, y * scale]));
+  const local = (w, [x, y]) => [(x - w.x1) * w.ux + (y - w.y1) * w.uy, -(x - w.x1) * w.uy + (y - w.y1) * w.ux];
+  const straight = (w, q) => Math.abs(q.ux * w.uy - q.uy * w.ux) < 0.02;
+  const next = wb.map((w) => wa.some((q) => {
+    if (!straight(w, q)) return false;
+    const [s1, d] = local(w, [q.x1, q.y1]), [s2] = local(w, [q.x2, q.y2]), gap = Math.max(Math.min(s1, s2) - w.L, -Math.max(s1, s2));
+    return Math.abs(d) < 80 && gap < 1300 && Math.abs(q.thick - w.thick) < 160;
+  }));
+  const solid = [...wa, ...wb.filter((_, i) => next[i])];
+  // 平行な壁 q の、w から見た区間と、面どうしのすき間
+  const beside = (w, q) => {
+    const a = local(w, [q.x1, q.y1]), b = local(w, [q.x2, q.y2]), s0 = Math.min(a[0], b[0]), s1 = Math.max(a[0], b[0]), d = (a[1] + b[1]) / 2;
+    return { s0, s1, flip: a[0] > b[0], len: Math.min(s1, w.L) - Math.max(s0, 0), gap: Math.abs(d) - (w.thick + q.thick) / 2 };
+  };
+  // 端が、ほかの壁か柱に届いているか
+  const joined = (p, i) => [...wa, ...wb.filter((_, j) => j !== i)].some((q) => {
+    const [s, d] = local(q, p);
+    return s > -150 && s < q.L + 150 && Math.abs(d) < q.thick / 2 + 150;
+  }) || polys.some((v) => {
+    const x = v.map((c) => c[0]), y = v.map((c) => c[1]);
+    return p[0] > Math.min(...x) - 150 && p[0] < Math.max(...x) + 150 && p[1] > Math.min(...y) - 150 && p[1] < Math.max(...y) + 150;
+  });
+  const useless = (w, i) => {
+    if (w.L < 500 && !(joined([w.x1, w.y1], i) && joined([w.x2, w.y2], i))) return true; // 途中で終わる、短い出っぱり
+    const whole = added[i].openings.find((o) => o.b - o.a > 0.9 * w.L);
+    if (whole?.type === "open") return true;
+    if (whole?.type === "door" && base.some((v, j) => {
+      const q = wa[j];
+      if (!straight(w, q)) return false;
+      const r = beside(w, q);
+      return r.gap > 100 && r.gap < 1500 && v.openings.some((o) => {
+        const [a, b] = r.flip ? [r.s1 - o.b, r.s1 - o.a] : [r.s0 + o.a, r.s0 + o.b];
+        return o.type === "door" && Math.min(b, w.L) - Math.max(a, 0) > 0.7 * (b - a);
+      });
+    })) return true;
+    if (w.L < 1500 && !next[i] && wa.some((q) => straight(w, q) && beside(w, q).len > 0.6 * w.L && beside(w, q).gap > -60 && beside(w, q).gap < 250)) return true;
+    return w.thick < 90 && polys.some((p) => {
+      const l = p.map((v) => local(w, v)), s = l.map((v) => v[0]), d = l.map((v) => v[1]);
+      return Math.min(w.L, Math.max(...s)) - Math.max(0, Math.min(...s)) > 0.6 * w.L && Math.min(...d) < w.thick / 2 + 60 && Math.max(...d) > -w.thick / 2 - 60;
+    });
+  };
+  return added.filter((_, i) => {
+    if (useless(wb[i], i)) return false;
+    if (next[i]) return true;
+    const w = wb[i], n = Math.max(3, Math.round(w.L / 700));
+    // その側の、壁から少し離れた点が、建物の外にある割合
+    const out = [1, -1].map((side) => {
+      let k = 0;
+      for (let j = 0; j < n; j++) {
+        const s = ((j + 0.5) * w.L) / n, d = side * (w.thick / 2 + 300);
+        if (rooms.outside(w.x1 + w.ux * s - w.uy * d, w.y1 + w.uy * s + w.ux * d)) k += 1;
+      }
+      return k / n > 0.6;
+    });
+    if (out[0] && out[1]) return false;
+    if (!out[0] && !out[1]) return true;
+    const side = out[0] ? -1 : 1, cover = []; // 建物の側に、平行な壁か柱がある区間
+    const put = (ss, ds) => {
+      const near = Math.min(...ds.map((d) => d * side));
+      if (near > w.thick / 2 - 60 && near < 1500) cover.push([Math.max(0, Math.min(...ss)), Math.min(w.L, Math.max(...ss))]);
+    };
+    for (const q of solid) if (straight(w, q)) {
+      const a = local(w, [q.x1, q.y1]), b = local(w, [q.x2, q.y2]), d = (a[1] + b[1]) / 2;
+      put([a[0], b[0]], [d - q.thick / 2, d + q.thick / 2]);
+    }
+    for (const p of polys) {
+      const l = p.map((v) => local(w, v));
+      put(l.map((v) => v[0]), l.map((v) => v[1]));
+    }
+    let len = 0, s = 0;
+    for (const [a, b] of cover.filter(([a, b]) => b > a).sort((p, q) => p[0] - q[0])) {
+      len += Math.max(0, b - Math.max(a, s));
+      s = Math.max(s, b);
+    }
+    return len < 0.6 * w.L;
+  });
 }

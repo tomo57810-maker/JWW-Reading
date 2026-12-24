@@ -95,9 +95,11 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   const wallHeights = () => ({ z0: wallParams().z0, h: wallParams().height, doorTop: Number(prefs.get("wa.door", String(WALL_DEFAULTS.doorTop))), sill: Number(prefs.get("wa.sill", String(WALL_DEFAULTS.sill))), windowTop: Number(prefs.get("wa.win", String(WALL_DEFAULTS.windowTop))) });
   const wallPart = (w, hgt) => ({ kind: "wall", ids: [], seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, ...hgt, color: 7, label: "", auto: true });
   const pillarPart = (c, hgt) => ({ kind: "wall", ids: [], poly: c.poly.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), z0: hgt.z0, h: hgt.h, color: 7, label: "柱", auto: true });
-  const ceilingPart = (c, z0) => {
+  const ceilingPart = (c, z0, h) => {
     const k = getScale(), v = (n) => Math.round((n / k) * 1000) / 1000;
-    return { kind: "ceiling", ids: [], rects: c.rects.map(([x0, y0, x1, y1]) => [[v(x0), v(y0)], [v(x1), v(y0)], [v(x1), v(y1)], [v(x0), v(y1)]]), z0: z0 + c.ch, color: 7, label: "天井", auto: true };
+    return { kind: "ceiling", ids: [], rects: c.rects.map(([x0, y0, x1, y1]) => [[v(x0), v(y0)], [v(x1), v(y0)], [v(x1), v(y1)], [v(x0), v(y1)]]), z0: z0 + c.ch, color: 7, label: c.low ? "下がり天井" : "天井", auto: true,
+      // 段: まわりの天井まで。まわりが直天井(天井なし)なら、上の階の床の下(階高から200mm下)まで
+      ...(c.low ? { low: true, steps: c.steps.map(([x1, y1, x2, y2]) => [[v(x1), v(y1)], [v(x2), v(y2)]]), top: Math.max(z0 + c.ch, z0 + (c.top ?? h - 200)) } : {}) };
   };
 
   // 建築図の一式から読み取ったもの(壁・天井・建具・階高)。別の図面を開くと、忘れる
@@ -122,8 +124,9 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     const c = res.ceilings, used = fit.merges.length + fit.ceilings.length + fit.symbols.length + fit.storeys.size;
     if (fit.merges.length) out.push(`壁: 足りない壁 ${res.added}・開口 ${res.opened} を足せます`);
     if (c) {
-      const hs = [...new Set(c.list.map((l) => l.ch))].sort((p, q) => p - q);
-      if (c.list.length) out.push(`天井: ${c.list.length}か所(高さ ${hs.map(comma).join("・")})${c.slab ? `、直天井など ${c.slab}か所は天井なし` : ""}`);
+      const hs = [...new Set(c.list.filter((l) => !l.low).map((l) => l.ch))].sort((p, q) => p - q);
+      if (c.list.length) out.push(`天井: ${c.list.filter((l) => !l.low).length}か所(高さ ${hs.map(comma).join("・")})${c.slab ? `、直天井など ${c.slab}か所は天井なし` : ""}`);
+      if (c.low) out.push(`下がり天井: ${c.low}か所(高さ ${[...new Set(c.list.filter((l) => l.low).map((l) => l.ch))].map(comma).join("・")})`);
       if (c.unknown) out.push(`天井の高さが図面にない部屋: ${c.unknown}か所(工事の範囲外など。天井は作りません)`);
     }
     if (res.matched) out.push(`扉・窓: ${res.matched}か所に、建具表の寸法を使います`);
@@ -346,7 +349,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     const made = [
       ...walls.map((w) => wallPart(wa.open.checked ? w : { ...w, openings: [] }, at((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2))),
       ...cols.map((c) => pillarPart(c, at(...c.poly[0]))),
-      ...ceilings.map((c) => ceilingPart(c, heights.z0)),
+      ...ceilings.map((c) => ceilingPart(c, heights.z0, at(c.rects[0][0] / getScale(), c.rects[0][1] / getScale()).h)),
     ];
     // 前に自動で作った壁・柱は、置き換える(なぞった壁や、手で作った部品は残す)
     parts.addMany(made, { replace: (p) => p.auto && (p.kind === "wall" || p.kind === "ceiling") });
@@ -667,7 +670,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   function renderList() {
     const groups = new Map();
     for (const p of parts.list) {
-      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.rects ? "天井" : p.poly ? "柱" : "壁") : p.id;
+      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.rects ? (p.low ? "下がり天井" : "天井") : p.poly ? "柱" : "壁") : p.id;
       const g = groups.get(key) ?? { name: p.auto ? key : describePart(p), items: [] };
       g.items.push(p);
       groups.set(key, g);
