@@ -7,6 +7,7 @@ const WALL_DEFAULT = [206, 210, 214];
 const PIPE_DEFAULT = [30, 111, 217];
 const GLASS = [120, 190, 235];
 const DOOR = [176, 140, 98];
+const CEILING = [246, 243, 232];
 const TUBE_SIDES = 14;
 const TAP_PX = 8; // 指がこれ以上動いたら、タップではなく、回す・動かす操作
 const MAX_TEXTURE = 4096;
@@ -14,6 +15,7 @@ const MAX_TEXTURE = 4096;
 function partColor(s) {
   if (s.mat === "glass") return GLASS;
   if (s.mat === "door") return DOOR;
+  if (s.mat === "ceiling") return CEILING;
   const aci = s.color;
   if (!Number.isInteger(aci) || aci === 7 || aci === 0) return s.kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
   return aciToRgb(aci, false);
@@ -30,6 +32,7 @@ export class View3D {
     this.planBounds = null;
     this.selected = null;
     this.xray = false;
+    this.ceiling = true; // 天井を出す
     this.pickables = []; // { mesh, starts, ids }: 三角形の番号から、部品を引く表
     this.raf = 0;
     this.dirty = true;
@@ -94,10 +97,11 @@ export class View3D {
       ray.setFromCamera(new T.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), this.camera);
       let best = null;
       for (const p of this.pickables) {
+        if (p.kind === "ceiling" && !this.ceiling) continue;
         const hit = ray.intersectObject(p.mesh, false)[0];
         if (!hit) continue;
         // 壁を透かしているときは、配管を先に選ぶ
-        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0);
+        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0) + (p.last ? 1e7 : 0);
         if (!best || d < best.d) best = { d, id: p.idAt(hit.faceIndex), kind: p.kind, at: hit.point };
       }
       return best;
@@ -225,7 +229,7 @@ export class View3D {
       geo.setAttribute("position", new T.Float32BufferAttribute(g.pos, 3));
       geo.setAttribute("normal", new T.Float32BufferAttribute(g.nor, 3));
       const clear = g.kind === "glass";
-      const mat = new T.MeshStandardMaterial({
+      const mat = g.kind === "ceiling" ? new T.MeshBasicMaterial({ color: 0xe9e6da, side: T.BackSide }) : new T.MeshStandardMaterial({
         color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
         roughness: g.kind === "pipe" ? 0.45 : 0.9, metalness: 0, transparent: clear, opacity: clear ? 0.35 : 1, depthWrite: !clear,
         polygonOffset: g.kind !== "pipe", polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
@@ -233,9 +237,17 @@ export class View3D {
       const mesh = new T.Mesh(geo, mat);
       mesh.userData.kind = g.kind;
       this.partsGroup.add(mesh);
+      let top = null;
+      if (g.kind === "ceiling") {
+        // 天井: 下(部屋の中)からは、ふつうの面。上からは、部屋の中が見えるように、うすい面
+        const over = new T.Mesh(geo, new T.MeshBasicMaterial({ color: 0x2f7fd6, side: T.FrontSide, transparent: true, opacity: 0.16, depthWrite: false }));
+        over.userData.kind = "ceilingTop";
+        this.partsGroup.add(over);
+        top = over;
+      }
       const { starts, ids } = g;
-      this.pickables.push({
-        mesh, kind: g.kind,
+      for (const m of top ? [mesh, top] : [mesh]) this.pickables.push({
+        mesh: m, kind: g.kind, last: m === top, // 上から見た天井は、ほかに何もない所でだけ選ぶ
         idAt(face) {
           let lo = 0, hi = starts.length - 1;
           while (lo < hi) {
@@ -259,6 +271,7 @@ export class View3D {
     } else this.edges = null;
     this.#boundsFrom(shapes);
     this.setXray(this.xray);
+    this.setCeiling(this.ceiling);
     this.select(this.selected);
   }
 
@@ -276,6 +289,13 @@ export class View3D {
       } else if (m.userData.kind === "glass") m.material.opacity = on ? 0.12 : 0.35;
       m.material.needsUpdate = true;
     }
+    this.dirty = true;
+  }
+
+  /** 天井を出す・隠す。 */
+  setCeiling(on) {
+    this.ceiling = on;
+    for (const m of this.partsGroup?.children ?? []) if (m.userData.kind === "ceiling" || m.userData.kind === "ceilingTop") m.visible = on;
     this.dirty = true;
   }
 

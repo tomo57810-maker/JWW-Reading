@@ -121,6 +121,7 @@
           <button class="btn small" type="button" data-auto="wall">壁を起こす</button>
           <button class="btn small" type="button" data-auto="pipe">配管を起こす</button>
           <label class="opt"><input id="v3d-xray" type="checkbox"> 壁を透かす</label>
+          <label id="v3d-ceil-row" class="opt" hidden><input id="v3d-ceil" type="checkbox" checked> 天井</label>
           <label class="opt"><input id="v3d-plan" type="checkbox" checked> 図面</label>
           <button id="v3d-undo" class="btn small" type="button" title="直前の操作を取り消す">↶ 戻る</button>
           <button id="v3d-list-btn" class="btn small" type="button" aria-pressed="false">部品</button>
@@ -233,7 +234,7 @@
     </form>
   </dialog>
 
-  <input id="wa-other-file" type="file" accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
+  <input id="wa-other-file" type="file" multiple accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
   <dialog id="wa" class="od">
     <form method="dialog" class="od-body">
       <strong>壁を自動で起こす</strong>
@@ -254,9 +255,9 @@
         <label class="opt"><input id="wa-col" type="checkbox" checked> 柱も起こす</label>
       </div>
       <div class="pair drop-here">
-        <button id="wa-other" type="button" class="btn">建築図から壁を足す</button>
-        <span class="note">図面をここへドラッグしてもよい</span>
-        <label id="wa-other-row" class="opt" hidden><input id="wa-other-on" type="checkbox"> 足す</label>
+        <button id="wa-other" type="button" class="btn">建築図をまとめて読む</button>
+        <label id="wa-other-row" class="opt" hidden><input id="wa-other-on" type="checkbox"> 使う</label>
+        <span class="note">建築図を、全部まとめて選ぶか、フォルダごとここへドラッグ。使う図面は自動で選びます。</span>
       </div>
       <p id="wa-other-msg" class="note"></p>
       <details id="wa-more"><summary>壁のレイヤ(違うときだけ直す)</summary><div id="wa-layers" class="pick-list"></div></details>

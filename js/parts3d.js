@@ -8,7 +8,8 @@
 //   配管(網): 節点(nodes)と辺(edges: [節点, 節点, 口径A])。曲がりは、曲げた管(エルボ)でつなぐ。立管(risers)は、risersTo の高さまで。
 import { odOf } from "./pipe-recognize.js";
 
-export const PART_KINDS = { wall: "壁・躯体", pipe: "配管" };
+//   天井(自動): 部屋ごとの四角(rects: [[点×4], …])を、天井の高さ(z0)に置く。
+export const PART_KINDS = { wall: "壁・躯体", pipe: "配管", ceiling: "天井" };
 const ARC_STEP_DEG = 10; // 円弧を、この角度ごとの直線に分ける
 
 export class PartStore {
@@ -121,6 +122,7 @@ export function isValidPart(p) {
     p && typeof p.id === "string" && Object.hasOwn(PART_KINDS, p.kind) && Array.isArray(p.ids) && p.ids.every(Number.isInteger) &&
       (p.path === undefined || (p.kind === "wall" && isPath(p.path))) &&
       (p.seg === undefined || (p.kind === "wall" && nums(p.seg, 4) && p.thick > 0 && Array.isArray(p.openings) && p.openings.every((o) => o && Number.isFinite(o.a) && Number.isFinite(o.b)))) &&
+      (p.kind !== "ceiling" || (Array.isArray(p.rects) && p.rects.length > 0 && p.rects.every((q) => isPath(q) && q.length === 4))) &&
       (p.poly === undefined || (p.kind === "wall" && isPath(p.poly) && p.poly.length >= 3)) && (p.nodes === undefined || (p.kind === "pipe" && isNet(p))) &&
       Number.isFinite(p.z0) && (p.h === undefined || Number.isFinite(p.h)) && (p.dia === undefined || Number.isFinite(p.dia)) && (p.thick === undefined || Number.isFinite(p.thick))
   );
@@ -169,6 +171,10 @@ export function buildScene(parts, entities, { scale = 100 } = {}) {
     const color = part.color ?? 7;
     const meta = { color, part: part.id, kind: part.kind };
     const sources = part.ids.map((i) => entities[i]).filter(isPartSource);
+    if (part.rects) {
+      for (const q of part.rects) out.quads.push({ c: q.map(([x, y]) => P(x, y, part.z0)), ...meta, mat: "ceiling" });
+      continue;
+    }
     if (part.seg || part.poly) {
       if (part.seg) buildWall(part, scale, P, out, solids, meta);
       else buildPillar(part, P, out, solids, meta);
@@ -282,8 +288,9 @@ function buildWall(part, scale, P, out, solids, meta) {
     .filter((o) => o.type !== "gap")
     .map((o) => {
       const a = Math.max(0, o.a / scale), b = Math.min(L, o.b / scale);
-      const lo = o.type === "window" ? clampTop(part.sill ?? WALL_DEFAULTS.sill) : z0;
-      const hi = clampTop(o.type === "window" || o.type === "glass" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop));
+      // 開口に、建具表から読んだ高さ(sill・top)があれば、それを使う。なければ、壁ごとの値
+      const lo = o.type === "window" ? clampTop(o.sill ?? part.sill ?? WALL_DEFAULTS.sill) : z0;
+      const hi = clampTop(o.top ?? (o.type === "window" || o.type === "glass" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop)));
       return { a, b, lo, hi: Math.max(lo, hi), type: o.type };
     })
     .filter((o) => o.b - o.a > 1e-6 && o.hi > o.lo)
@@ -495,12 +502,13 @@ function buildPipes(part, P, out, meta) {
 
 /** 部品が、いまの図形のどれにも対応しなくなったか(すべて消した、など)。 */
 export function isEmptyPart(part, entities) {
-  if (part.path || part.seg || part.poly || part.nodes) return false;
+  if (part.path || part.seg || part.poly || part.nodes || part.rects) return false;
   return !part.ids.some((i) => isPartSource(entities[i]));
 }
 
 /** 部品の説明(一覧に出す文)。 */
 export function describePart(part) {
+  if (part.rects) return `天井: 高さ${part.z0}mm`;
   if (part.seg) return `${part.label || "壁"}: 下端${part.z0}mm・高さ${part.h}mm・厚み${Math.round(part.thick)}mm`;
   if (part.poly) return `${part.label || "柱"}: 下端${part.z0}mm・高さ${part.h}mm`;
   if (part.nodes) {

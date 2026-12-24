@@ -10,11 +10,12 @@ const COVER = 0.4; // 部品の線の長さのうち、動かす線が重なっ�
 export const inverseXf = (xf) => ({ cx: xf.cx + xf.dx, cy: xf.cy + xf.dy, dx: -xf.dx, dy: -xf.dy, theta: -xf.theta, s: 1 / xf.s });
 
 /** 自分の座標を持つ部品か(図形の番号では、ついていかない部品)。 */
-const isFree = (p) => Boolean(p.seg || p.poly || p.nodes || p.path);
+const isFree = (p) => Boolean(p.seg || p.poly || p.nodes || p.path || p.rects);
 
 /** 部品のもとになった線(用紙mm)の候補: [[x1,y1,x2,y2], …] */
 function linesOf(p, scale) {
   const pairs = (pts, closed) => pts.slice(closed ? 0 : 1).map((q, i) => (closed ? [...pts[(i + pts.length - 1) % pts.length], ...q] : [...pts[i], ...q]));
+  if (p.rects) return []; // 天井は、線から起こしたものではない(followers で、部屋の壁と一緒に動かす)
   if (p.nodes) return p.edges.map(([a, b]) => [...p.nodes[a], ...p.nodes[b]]);
   if (p.poly) return pairs(p.poly, true);
   if (p.path) return pairs(p.path, p.closed);
@@ -61,11 +62,20 @@ export function followers(parts, entities, scale) {
   if (!free.length) return [];
   const grid = new Grid(15);
   for (const e of entities) if (e && e.type === "LINE") grid.add(e, Math.min(e.x1, e.x2), Math.min(e.y1, e.y2), Math.max(e.x1, e.x2), Math.max(e.y1, e.y2));
-  return free.filter((p) => {
+  const moved = new Set(free.filter((p) => {
     const lines = linesOf(p, scale);
     const total = lines.reduce((n, [a, b, c, d]) => n + Math.hypot(c - a, d - b), 0);
     return total > 0 && lines.reduce((n, q) => n + covered(q, grid), 0) >= COVER * total;
-  }).map((p) => p.id);
+  }).map((p) => p.id));
+  // 天井は、まわりの壁の半分以上が動くとき、一緒に動かす
+  const mids = parts.filter((p) => p.seg).map((p) => ({ id: p.id, x: (p.seg[0] + p.seg[2]) / 2, y: (p.seg[1] + p.seg[3]) / 2 }));
+  for (const p of free) if (p.rects) {
+    const pts = p.rects.flat(), m = 500 / scale, xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    const x0 = Math.min(...xs) - m, x1 = Math.max(...xs) + m, y0 = Math.min(...ys) - m, y1 = Math.max(...ys) + m;
+    const near = mids.filter((q) => q.x > x0 && q.x < x1 && q.y > y0 && q.y < y1);
+    if (near.length && near.filter((q) => moved.has(q.id)).length >= near.length / 2) moved.add(p.id);
+  }
+  return free.filter((p) => moved.has(p.id)).map((p) => p.id);
 }
 
 const r6 = (v) => Math.round(v * 1e6) / 1e6; // 取り消したときに、もとの値へぴったり戻るように丸める
@@ -82,6 +92,7 @@ export function movePart(p, xf) {
     out.openings = p.openings?.map((o) => ({ ...o, a: r6(o.a * xf.s), b: r6(o.b * xf.s) }));
   }
   for (const k of ["poly", "nodes", "path"]) if (p[k]) out[k] = p[k].map(pt);
+  if (p.rects) out.rects = p.rects.map((q) => q.map(pt));
   if (!p.nodes && p.thick > 0) out.thick = r6(p.thick * xf.s);
   return out;
 }

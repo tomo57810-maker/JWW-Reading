@@ -602,7 +602,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   }
 
     const three = setup3d({
-    viewer, parts, getModel, getScale, prefs, flash, wallParams,
+    getFileName, viewer, parts, getModel, getScale, prefs, flash, wallParams,
     getEdits: () => edits,
     setMode: (m) => tools.setMode(m),
     getMode: () => tools.mode,

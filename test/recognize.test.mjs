@@ -5,6 +5,7 @@ import { recognizePipes, slopeHeights, systemOf, odOf } from "../js/pipe-recogni
 import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.js";
 import { ToolController } from "../js/tools.js";
 import { alignWalls, mergeWalls } from "../js/wall-merge.js";
+import { alignByRooms, applyDoors, chooseFiles, findRooms, floorsOf, kindOf, phaseOf, planCeilings, readCeilings, readSchedule, readSection, textsOf } from "../js/building-set.js";
 import { findArcs } from "../js/door-arcs.js";
 import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
 import { EditStore, transformEntity } from "../js/edits.js";
@@ -253,4 +254,102 @@ test("建築図から壁を足す: 柱の並びで位置と縮尺を合わせ、
   assert.equal(m.columns.length, 6);
   const w = m.walls.at(-1);
   assert.ok(Math.abs(w.x1 - 90) < 0.02 && Math.abs(w.y2 - 50) < 0.02 && w.openings[0].type === "door", JSON.stringify(w));
+});
+
+const T = (s, x, y, h = 300) => ({ s, x, y, h });
+
+test("建築図の一式: 名前から、階・改修前後・種類を読み、関係する図面だけを選ぶ", () => {
+  assert.deepEqual([...floorsOf("M13_(改修後)_(空調)1~2階平面図.jww")], [1, 2]);
+  assert.deepEqual([...floorsOf("91-51_A-33_3・4階平面詳細図-2（改修後）.jww")], [3, 4]);
+  assert.deepEqual([...floorsOf("ピット、1階平面図")].sort(), [0, 1]);
+  assert.equal(phaseOf("平面詳細図（改修後）"), "after");
+  assert.equal(phaseOf("天井伏図（改修前・改修後）"), null);
+  assert.equal(kindOf("建具表-2（AW、AG ).jww"), "schedule");
+  assert.equal(kindOf("建具表-1（共通事項編 ).jww"), null);
+  const files = ["A-31_1・2階平面詳細図（改修後）", "A-29_1・2階平面詳細図（改修前）", "A-33_3・4階平面詳細図（改修後）", "A-40_1階天井伏図（改修前・改修後）", "A-53_建具表-2", "A-20_立面図", "A-25_断面図（改修後）"].map((name) => ({ name: name + ".jww" }));
+  const { use, skipped } = chooseFiles(files, { floors: new Set([1, 2]), phase: "after" });
+  assert.deepEqual(use.map((u) => u.kind), ["detail", "ceiling", "section", "schedule"]);
+  assert.equal(skipped, 3);
+});
+
+test("建築図の一式: 部屋番号の並びで位置を合わせる。別の階の図面とは合わない", () => {
+  const rooms = ["101", "102", "103", "104", "105-1"].map((s, i) => T(s, i * 7000, (i % 2) * 3000));
+  const at = alignByRooms(rooms, rooms.map((r) => ({ ...r, x: r.x + 25000 + (r.x % 5) * 30, y: r.y - 9000 })));
+  assert.equal(at.length, 1);
+  assert.ok(Math.abs(at[0].dx + 25000) < 200 && Math.abs(at[0].dy - 9000) < 200);
+  assert.equal(alignByRooms(rooms, rooms.map((r) => ({ ...r, s: r.s.replace("10", "20") }))).length, 0);
+});
+
+test("建具表: 記号ごとの幅・高さを読む。撤去と新設の両方にあれば、改修後は新設を使う", () => {
+  const row = (x, y, no, w, h) => [T(no, x, y + 200, 300), T("LD", x, y - 200, 300), T(w, x + 1300, y + 300), T(h, x + 1300, y - 50), T("140", x + 1500, y - 350)];
+  const texts = [T("■撤去", -100, 5000), T("■新設", 19900, 5000), ...row(0, 0, "1a", "1,800", "2,360"), ...row(20000, 0, "1a", "1,800", "2,000"), ...row(20000, -1500, "7b", "900", "2,000")];
+  const after = readSchedule(texts, "after");
+  assert.deepEqual([after.get("LD-1a").h, after.get("LD-7b").w], [2000, 900]);
+  assert.equal(readSchedule(texts, "before").get("LD-1a").h, 2360);
+});
+
+test("天井伏図・断面図: 改修後の側の天井高さと、階高を読む", () => {
+  const texts = [T("1階 改修前", 0, 50000), T("CH=2750", 5000, 45000), T("1階 改修後", 0, 20000), T("CH=2,700", 5000, 15000), T("直天井", 9000, 15000), T("特記なき限りCH=2600", 30000, 10000)];
+  assert.deepEqual(readCeilings(texts, "after"), { marks: [{ x: 5000, y: 15000, ch: 2700 }, { x: 9000, y: 15000, ch: "slab" }], base: 2600 });
+  const s = readSection([T("1FL", 0, 0), T("2FL", 0, 4000), T("3FL", 0, 7700), T("RFL", 0, 11400)], "after");
+  assert.deepEqual([...s.heights], [[1, 4000], [2, 3700], [3, 3700]]);
+});
+
+const W = (x1, y1, x2, y2, openings = []) => ({ x1, y1, x2, y2, thick: 150, openings });
+/** 6m×5m の部屋が2つ並び、下に、右の端が開いた廊下。縮尺 1/100(座標は用紙mm) */
+const plan = () => [
+  W(0, 0, 120, 0, [{ a: 1000, b: 1950, type: "door" }]), W(0, 50, 120, 50, [{ a: 2000, b: 4050, type: "window" }]), W(0, 0, 0, 50), W(60, 0, 60, 50), W(120, 0, 120, 50),
+  W(0, -20, 120, -20), W(0, -20, 0, 0),
+];
+
+test("部屋の割り出しと天井: 書いてある高さ・特記なき限り・直天井・閉じていない廊下", () => {
+  const rooms = findRooms(plan(), [], 100);
+  assert.equal(rooms.rooms.length, 2);
+  assert.ok(rooms.rooms.every((r) => r.area > 27 && r.area < 32));
+  assert.notEqual(rooms.at(3000, 2500), rooms.at(9000, 2500));
+  const sheet = (marks) => [{ marks, base: 2600, dark: [], box: [-9000, -9000, 21000, 14000] }];
+  const a = planCeilings(rooms, sheet([{ x: 3000, y: 2500, ch: 2700 }, { x: 5000, y: -1000, ch: 2500 }]), []);
+  assert.deepEqual(a.list.map((l) => l.ch).sort(), [2500, 2600, 2700]);
+  const hall = a.list.find((l) => l.ch === 2500).rects[0];
+  assert.ok(hall[2] - hall[0] > 11500 && hall[3] - hall[1] > 1700 && hall[3] - hall[1] < 2300);
+  const b = planCeilings(rooms, sheet([{ x: 3000, y: 2500, ch: "slab" }]), []);
+  assert.deepEqual([b.list.length, b.slab, b.general], [1, 1, 1]);
+  const dark = [{ marks: [], base: 2600, dark: [[[6200, 200], [11800, 200], [11800, 4800], [6200, 4800]]], box: [-9000, -9000, 21000, 14000] }];
+  assert.deepEqual([planCeilings(rooms, dark, []).unknown, planCeilings(rooms, dark, []).general], [1, 1]);
+});
+
+test("建具の記号: 近くて、幅の合う開口に結びつき、開口ごとの高さになる", () => {
+  const symbols = [{ key: "AW-23a", type: "AW", x: 3000, y: 6800 }, { key: "LD-10a", type: "LD", x: 1500, y: -900 }, { key: "SD-34", type: "SD", x: 1500, y: 900 }];
+  const sizes = new Map([["AW-23a", { w: 2000, h: 1860 }], ["LD-10a", { w: 900, h: 2100 }], ["SD-34", { w: 2780, h: 2250 }]]);
+  const r = applyDoors(plan(), 100, symbols, sizes, 1000);
+  assert.equal(r.matched, 2);
+  assert.deepEqual(r.walls[0].openings[0], { a: 1000, b: 1950, type: "door", key: "LD-10a", sill: 0, top: 2100 });
+  assert.deepEqual([r.walls[1].openings[0].sill, r.walls[1].openings[0].top], [1000, 2860]);
+  // 3Dの形: 壁の値(2000)ではなく、開口の値を使う
+  const part = { id: "a", kind: "wall", ids: [], seg: [0, 0, 120, 0], thick: 150, openings: r.walls[0].openings, z0: 0, h: 4000, doorTop: 2000 };
+  const door = buildScene([part], [], { scale: 100 }).quads.find((q) => q.mat === "door");
+  assert.equal(Math.max(...door.c.map((p) => p[1])), 2.1);
+});
+
+test("天井の部品: 保存でき、形になり、まわりの壁と一緒に動く", () => {
+  const ceil = { id: "c", kind: "ceiling", ids: [], rects: [[[0, 0], [60, 0], [60, 50], [0, 50]]], z0: 2600, auto: true };
+  assert.ok(isValidPart(ceil));
+  assert.ok(!isValidPart({ ...ceil, rects: [] }));
+  const q = buildScene([ceil], [], { scale: 100 }).quads;
+  assert.deepEqual([q.length, q[0].mat, q[0].c[1]], [1, "ceiling", [6, 2.6, -0]]);
+  assert.deepEqual(movePart(ceil, { cx: 0, cy: 0, dx: 10, dy: 5, theta: 0, s: 1 }).rects[0][1], [70, 5]);
+  const wall = { id: "w", kind: "wall", ids: [], seg: [0, 0, 60, 0], thick: 150, openings: [], z0: 0, h: 4000, auto: true };
+  const lines = [0.75, -0.75].map((y) => ({ type: "LINE", x1: 0, y1: y, x2: 60, y2: y }));
+  assert.deepEqual(followers([wall, ceil], lines, 100), ["w", "c"]);
+});
+
+test("図面の文字: 同じ所に重ねて書いた文字は、1つにする", () => {
+  const e = { type: "TEXT", x: 1, y: 2, height: 3, content: "ＡＷ", layer: "a" };
+  assert.deepEqual(textsOf([e, { ...e }, null], 100), [{ s: "AW", x: 100, y: 200, h: 300 }]);
+});
+
+test("玄関の大きなガラス: 何枚かに分かれた開口に、1つの記号の高さを使う", () => {
+  const glass = [W(0, 0, 60, 0, [{ a: 0, b: 2000, type: "glass" }, { a: 2000, b: 4000, type: "glass" }, { a: 4000, b: 6000, type: "glass" }])];
+  const r = applyDoors(glass, 100, [{ key: "SSH-1", type: "SSH", x: 3000, y: 1200 }], new Map([["SSH-1", { w: 6060, h: 2700 }]]), 1000);
+  assert.deepEqual([r.matched, ...r.walls[0].openings.map((o) => o.top)], [3, 2700, 2700, 2700]);
 });

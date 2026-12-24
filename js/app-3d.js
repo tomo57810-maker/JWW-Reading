@@ -2,7 +2,7 @@
 import { buildScene, describePart, WALL_DEFAULTS } from "./parts3d.js";
 import { View3D } from "./view3d.js";
 import { recognizeWalls } from "./wall-recognize.js";
-import { alignWalls, mergeWalls } from "./wall-merge.js";
+import { buildSet, chooseFiles, commonHeights, describeNow, fitSet, readSheet, storeyAt, textsOf } from "./building-set.js";
 import { loadModel, DRAWING_NAME_RE } from "./load-drawing.js";
 import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, odOf, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
 import { pickEntity } from "./edits.js";
@@ -19,9 +19,9 @@ const SIZES = Object.keys(PIPE_OD).map(Number).filter((a) => a !== 30 && a !== 1
 /**
  * deps: viewer, parts(PartStore), getEdits(), getModel(), getScale(), prefs, flash(案内), wallParams(), setMode(mode), getMode(), undo()(直前の操作を取り消す)
  */
-export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, flash, wallParams, setMode, getMode, undo }) {
+export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getModel, getScale, prefs, flash, wallParams, setMode, getMode, undo }) {
   const v3 = {
-    root: $("v3d"), canvas: $("v3d-canvas"), info: $("v3d-info"), plan: $("v3d-plan"), xray: $("v3d-xray"), list: $("v3d-list"), parts: $("v3d-parts"),
+    root: $("v3d"), canvas: $("v3d-canvas"), info: $("v3d-info"), plan: $("v3d-plan"), ceil: $("v3d-ceil"), xray: $("v3d-xray"), list: $("v3d-list"), parts: $("v3d-parts"),
     listBtn: $("v3d-list-btn"), empty: $("v3d-empty"), edit: $("v3d-edit"), work: document.querySelector(".work"),
   };
   let view = "2d"; // 2d / 3d / split
@@ -93,59 +93,104 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
   const wallHeights = () => ({ z0: wallParams().z0, h: wallParams().height, doorTop: Number(prefs.get("wa.door", String(WALL_DEFAULTS.doorTop))), sill: Number(prefs.get("wa.sill", String(WALL_DEFAULTS.sill))), windowTop: Number(prefs.get("wa.win", String(WALL_DEFAULTS.windowTop))) });
   const wallPart = (w, hgt) => ({ kind: "wall", ids: [], seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, ...hgt, color: 7, label: "", auto: true });
   const pillarPart = (c, hgt) => ({ kind: "wall", ids: [], poly: c.poly.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), z0: hgt.z0, h: hgt.h, color: 7, label: "柱", auto: true });
+  const ceilingPart = (c, z0) => {
+    const k = getScale(), v = (n) => Math.round((n / k) * 1000) / 1000;
+    return { kind: "ceiling", ids: [], rects: c.rects.map(([x0, y0, x1, y1]) => [[v(x0), v(y0)], [v(x1), v(y0)], [v(x1), v(y1)], [v(x0), v(y1)]]), z0: z0 + c.ch, color: 7, label: "天井", auto: true };
+  };
 
-  // 建築図など、ほかの図面から読み取った壁(いまの図面に足す)。別の図面を開くと、忘れる
-  let other = null; // { name, r, scale, at }
-  const OTHER_OK = 0.85; // これより一致が低いときは、別の階の図面のことが多い
-  function showOther(base) {
+  // 建築図の一式から読み取ったもの(壁・天井・建具・階高)。別の図面を開くと、忘れる
+  let set = null; // { sheets, total, failed, now, at: 位置を合わせたときの図面の版, fit }
+  let reading = 0; // 続けて選んだときは、最後のものだけを使う
+  const comma = (v) => v.toLocaleString("ja-JP");
+  const nowTexts = () => textsOf(getEdits().entities, getScale(), isVisible);
+  const fitNow = (base) => {
+    if (set.at !== version) Object.assign(set, { fit: fitSet(set.sheets, base, getScale(), nowTexts()), at: version });
+    return set.fit;
+  };
+  const autoFilled = new Map(); // 建築図の値を入れた欄 → その値(手で直したかどうかを見分ける)
+
+  /** 読み取った結果を、画面に書く。図面に書いてあった高さは、上の入力欄にも入れる。 */
+  function showSet(base) {
     const row = $("wa-other-row"), on = $("wa-other-on"), msg = $("wa-other-msg");
-    row.hidden = !other?.at;
-    if (!other) return void (msg.textContent = "");
-    if (!other.at || other.at.match < 0.5) {
-      row.hidden = true;
-      on.checked = false;
-      msg.textContent = `「${other.name}」は、いまの図面と位置が合いません。同じ建物・同じ階の平面図を選んでください。`;
-      return;
+    row.hidden = true;
+    on.checked = false;
+    if (!set) return void msg.replaceChildren();
+    const fit = fitNow(base), out = [], sill = fit.window?.sill ?? null;
+    const res = buildSet(fit, base, getScale(), sill ?? num($("wa-sill"), WALL_DEFAULTS.sill));
+    const c = res.ceilings, used = fit.merges.length + fit.ceilings.length + fit.symbols.length + fit.storeys.size;
+    if (fit.merges.length) out.push(`壁: 足りない壁 ${res.added}・開口 ${res.opened} を足せます`);
+    if (c) {
+      const hs = [...new Set(c.list.map((l) => l.ch))].sort((p, q) => p - q);
+      if (c.list.length) out.push(`天井: ${c.list.length}か所(高さ ${hs.map(comma).join("・")})${c.slab ? `、直天井など ${c.slab}か所は天井なし` : ""}`);
+      if (c.unknown) out.push(`天井の高さが図面にない部屋: ${c.unknown}か所(工事の範囲外など。天井は作りません)`);
     }
-    const m = mergeWalls(base, getScale(), other.r, other.scale, other.at), pct = Math.round(other.at.match * 100);
-    on.checked = other.at.match >= OTHER_OK;
-    msg.textContent = `「${other.name}」: 壁の一致 ${pct}%。足りない壁 ${m.added}・開口 ${m.opened} を足せます。` + (on.checked ? "" : "一致が低いので、別の階の図面かもしれません。");
+    if (res.matched) out.push(`扉・窓: ${res.matched}か所に、建具表の寸法を使います`);
+    const storey = storeyAt(fit, set.now.floors), levels = [...set.now.floors].filter((f) => fit.storeys.has(f)).sort((p, q) => p - q);
+    if (levels.length) out.push(`壁の高さ: 階高 ${levels.map((f) => `${f}階 ${comma(fit.storeys.get(f))}`).join("・")}`);
+    for (const f of fit.far) out.push(`「${f.sheet.name}」は、いまの図面と位置が合わないので使いません${f.at ? `(壁の一致 ${Math.round(f.at.match * 100)}%。別の階の図面かもしれません)` : ""}`);
+    if (fit.lost.length) out.push(`部屋番号が合わず、使えなかった図面: ${fit.lost.length}枚`);
+    if (set.failed.length) out.push(`読み取れなかった図面: ${set.failed.join("、")}`);
+    const head = set.total > 1 ? `${set.total}枚のうち、関係する ${set.sheets.length}枚を使いました。` : "";
+    msg.replaceChildren(head || (used ? "" : "使える内容が見つかりませんでした。同じ建物・同じ階の建築図を選んでください。"), el("ul", {}, ...out.map((t) => el("li", { textContent: t }))));
+    if (!used) return;
+    row.hidden = false;
+    on.checked = true;
+    // 入力欄: 図面から分かった値を入れる
+    const typical = commonHeights(res.walls), b = base.walls[0];
+    const values = { "wa-h": levels.length && b ? storey(b.x1 * getScale(), b.y1 * getScale()) : null, "wa-sill": sill, "wa-win": typical.window ?? fit.window?.top ?? null, "wa-door": typical.door };
+    autoFilled.clear();
+    for (const [id, v] of Object.entries(values)) if (v) {
+      $(id).value = v;
+      autoFilled.set(id, v);
+    }
   }
-  let picking = 0; // 続けて選んだときは、最後のものだけを使う
-  async function pickOther(file) {
-    const msg = $("wa-other-msg"), ok = $("wa").querySelector(".primary"), mine = ++picking;
-    if (!DRAWING_NAME_RE.test(file.name)) return void (msg.textContent = `「${file.name}」は使えません。使えるのは .jww / .jwc / .dxf です。`);
-    other = null;
+
+  /** 渡された建築図(何枚でも)から、いまの図面に関係するものだけを選んで、読み取る。 */
+  async function readSet(files) {
+    const msg = $("wa-other-msg"), ok = $("wa").querySelector(".primary"), mine = ++reading;
+    const drawings = files.filter((f) => DRAWING_NAME_RE.test(f.name));
+    if (!drawings.length) return void (msg.textContent = files.length ? `「${files[0].name}」は使えません。使えるのは .jww / .jwc / .dxf です。` : "ファイルを受け取れませんでした。");
+    set = null;
     $("wa-other-row").hidden = true;
     ok.disabled = true; // 読み終わる前に起こして、足し忘れるのを防ぐ
-    msg.textContent = `「${file.name}」を読み取っています…`;
-    await new Promise((r) => setTimeout(r, 40));
-    const at = version;
+    const at = version, stop = () => at !== version || mine !== reading;
     try {
-      const { model } = await loadModel(file.name, new Uint8Array(await file.arrayBuffer()));
-      const nm = new Map(), scale = model.writeScale || getScale();
-      for (const g of model.groups ?? []) for (const l of g.layers) if (l.key !== null) nm.set(l.key, l.name || l.key);
-      const r = recognizeWalls(model.entities, { scale, isVisible: (e) => !model.initiallyHidden?.has(e.layer), names: nm });
-      if (at !== version || mine !== picking) return;
-      const base = wallsOfAll();
-      other = { name: file.name, r, scale, at: alignWalls(base, getScale(), r, scale) };
-      showOther(base);
+      const base = wallsOfAll(), now = describeNow(getFileName(), nowTexts());
+      const { use } = chooseFiles(drawings, now), sheets = [], failed = [];
+      for (const [i, { file, kind }] of use.entries()) {
+        // 階高と窓の高さが、もう分かっていれば、残りの断面図・矩計図は読まない
+        if (kind === "section" && sheets.some((s) => s.window) && sheets.some((s) => s.heights?.size)) continue;
+        msg.textContent = `読み取っています… ${i + 1}/${use.length}枚目「${file.name}」`;
+        await new Promise((r) => setTimeout(r, 40));
+        try {
+          const { model } = await loadModel(file.name, new Uint8Array(await file.arrayBuffer()));
+          if (stop()) return;
+          const s = readSheet(file.name, model, kind, now);
+          if (s) sheets.push(s);
+        } catch {
+          failed.push(file.name);
+        }
+        if (stop()) return;
+      }
+      msg.textContent = "位置を合わせています…";
+      await new Promise((r) => setTimeout(r, 40));
+      set = { sheets, total: drawings.length, failed, now, at: -1, fit: null };
+      showSet(base);
     } catch (err) {
-      if (mine !== picking) return;
-      msg.textContent = `「${file.name}」を読み取れませんでした: ${err?.message ?? err}`;
+      if (mine === reading) msg.textContent = `読み取れませんでした: ${err?.message ?? err}`;
     } finally {
-      if (mine === picking) ok.disabled = false;
+      if (mine === reading) ok.disabled = false;
     }
   }
   $("wa-other").addEventListener("click", () => $("wa-other-file").click());
   $("wa-other-file").addEventListener("change", (ev) => {
-    const f = ev.target.files[0];
+    const files = [...ev.target.files];
     ev.target.value = "";
-    if (f) pickOther(f);
+    if (files.length) readSet(files);
   });
 
-  /** file: いっしょに読み取る建築図(画面にドラッグされたもの)。 */
-  async function autoWalls(file = null) {
+  /** files: いっしょに読み取る建築図(画面にドラッグされたもの)。 */
+  async function autoWalls(files = null) {
     if (!getEdits()) return;
     const all = await busy("壁を読み取っています…", wallsOfAll);
     const wa = { dlg: $("wa"), layers: $("wa-layers"), h: $("wa-h"), z: $("wa-z"), door: $("wa-door"), sill: $("wa-sill"), win: $("wa-win"), open: $("wa-open"), col: $("wa-col"), msg: $("wa-msg"), more: $("wa-more") };
@@ -168,11 +213,9 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
       box.dataset.layer = s.layer;
       return el("label", { className: "opt" }, box, el("span", { className: "grow", textContent: s.name }), el("span", { className: "lcount", textContent: `${Math.round(s.long / 1000)}m` }));
     }));
-    if (other) {
-      other.at = alignWalls(all, getScale(), other.r, other.scale);
-    }
-    showOther(all);
-    if (file) pickOther(file);
+    autoFilled.clear();
+    showSet(all);
+    if (files) readSet(files);
     if (!(await openDialog(wa.dlg))) return;
     const picked = [...wa.layers.querySelectorAll("input:checked")].map((b) => b.dataset.layer);
     const h = num(wa.h, 2700);
@@ -187,19 +230,35 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     const near = wa.dlg.querySelector("input[name=wa-area]:checked").value === "screen";
     const same = picked.length === chosen.size && picked.every((k) => chosen.has(k));
     let r = same ? all : await busy("壁を読み取っています…", () => recognizeWalls(getEdits().entities, { scale: getScale(), isVisible, names: names(), layers: picked }));
-    if (other?.at && !$("wa-other-row").hidden && $("wa-other-on").checked) r = { ...r, ...mergeWalls(r, getScale(), other.r, other.scale, other.at) };
+    const heights = wallHeights(), plain = () => heights.h;
+    let ceilings = [], heightAt = plain;
+    if (set && !$("wa-other-row").hidden && $("wa-other-on").checked) {
+      const fit = fitNow(all), res = await busy("建築図を反映しています…", () => buildSet(fit, r, getScale(), heights.sill));
+      r = { ...r, walls: res.walls, columns: res.columns };
+      ceilings = res.ceilings?.list ?? [];
+      // 階によって階高がちがうときは、場所ごとに決める(欄の数字を手で直したときは、その数字)
+      if (autoFilled.get("wa-h") === heights.h) {
+        const at = storeyAt(fit, set.now.floors);
+        heightAt = (x, y) => at(x * getScale(), y * getScale()) ?? heights.h;
+      }
+    }
     let walls = r.walls, cols = wa.col.checked ? r.columns : [];
     if (near) {
       const b = screenBounds();
       const hit = (xs, ys) => Math.max(...xs) >= b.x0 && Math.min(...xs) <= b.x1 && Math.max(...ys) >= b.y0 && Math.min(...ys) <= b.y1;
       walls = walls.filter((w) => hit([w.x1, w.x2], [w.y1, w.y2]));
       cols = cols.filter((c) => hit(c.poly.map((p) => p[0]), c.poly.map((p) => p[1])));
+      ceilings = ceilings.map((c) => ({ ...c, rects: c.rects.filter((q) => hit([q[0], q[2]].map((v) => v / getScale()), [q[1], q[3]].map((v) => v / getScale()))) })).filter((c) => c.rects.length);
     }
     if (!walls.length && !cols.length) return flash("壁が見つかりませんでした。壁のレイヤを選び直すか、「なぞる」で描いてください");
-    const heights = wallHeights();
-    const made = [...walls.map((w) => wallPart(wa.open.checked ? w : { ...w, openings: [] }, heights)), ...cols.map((c) => pillarPart(c, heights))];
+    const at = (x, y) => ({ ...heights, h: heightAt(x, y) });
+    const made = [
+      ...walls.map((w) => wallPart(wa.open.checked ? w : { ...w, openings: [] }, at((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2))),
+      ...cols.map((c) => pillarPart(c, at(...c.poly[0]))),
+      ...ceilings.map((c) => ceilingPart(c, heights.z0)),
+    ];
     // 前に自動で作った壁・柱は、置き換える(なぞった壁や、手で作った部品は残す)
-    parts.addMany(made, { replace: (p) => p.auto && p.kind === "wall" });
+    parts.addMany(made, { replace: (p) => p.auto && (p.kind === "wall" || p.kind === "ceiling") });
     await setView("3d");
   }
 
@@ -367,6 +426,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     view3d.setPlan(E, { scale, hidden: viewer.hiddenLayers, visible: v3.plan.checked });
     view3d.select(selected);
     v3.empty.hidden = parts.list.length > 0;
+    $("v3d-ceil-row").hidden = !parts.list.some((p) => p.kind === "ceiling");
     renderList();
     renderEdit();
   }
@@ -403,6 +463,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
       await view3d.init();
       if (me !== switching) return;
       view3d.xray = v3.xray.checked;
+      view3d.ceiling = v3.ceil.checked;
       view3d.resize();
       if (stale || !view3d.pickables.length) rebuild();
       showInfo();
@@ -462,12 +523,20 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     const me = (q) => q.id === p.id;
     const set = (patch) => parts.update(me, patch);
     const rows = [el("strong", { textContent: p.label || (p.kind === "pipe" ? "配管" : "壁") })];
-    if (p.kind === "wall") {
+    if (p.kind === "ceiling") rows.push(field("天井の高さ", p.z0, (v) => set({ z0: v })));
+    else if (p.kind === "wall") {
       rows.push(field("高さ", p.h ?? 2700, (v) => v > 0 && set({ h: v })), field("下端", p.z0, (v) => set({ z0: v })));
       if (p.thick > 0) rows.push(field("厚み", Math.round(p.thick), (v) => v > 0 && set({ thick: v })));
-      if (p.openings?.some((o) => o.type === "door" || o.type === "open")) rows.push(field("扉の高さ", p.doorTop ?? WALL_DEFAULTS.doorTop, (v) => v > 0 && set({ doorTop: v })));
-      if (p.openings?.some((o) => o.type === "glass") && !p.openings.some((o) => o.type === "window")) rows.push(field("ガラスの上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => v > 0 && set({ windowTop: v })));
-      if (p.openings?.some((o) => o.type === "window")) rows.push(field("窓の下", p.sill ?? WALL_DEFAULTS.sill, (v) => set({ sill: v })), field("窓の上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => set({ windowTop: v })));
+      // 建具表から読んだ寸法(開口ごと)。直すと、その開口だけが変わる
+      const own = (p.openings ?? []).filter((o) => o.top !== undefined && o.type !== "gap");
+      for (const o of own.slice(0, 6)) {
+        const patch = (v) => set({ openings: p.openings.map((q) => (q === o ? { ...q, ...v } : q)) });
+        if (o.type === "window") rows.push(field(`${o.key ?? "窓"} 下`, o.sill ?? 0, (v) => patch({ sill: v })));
+        rows.push(field(`${o.key ?? "開口"} 上`, o.top, (v) => v > 0 && patch({ top: v })));
+      }
+      if (p.openings?.some((o) => o.top === undefined && (o.type === "door" || o.type === "open"))) rows.push(field("扉の高さ", p.doorTop ?? WALL_DEFAULTS.doorTop, (v) => v > 0 && set({ doorTop: v })));
+      if (p.openings?.some((o) => o.top === undefined && o.type === "glass") && !p.openings.some((o) => o.type === "window")) rows.push(field("ガラスの上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => v > 0 && set({ windowTop: v })));
+      if (p.openings?.some((o) => o.top === undefined && o.type === "window")) rows.push(field("窓の下", p.sill ?? WALL_DEFAULTS.sill, (v) => set({ sill: v })), field("窓の上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => set({ windowTop: v })));
       if (p.openings?.some((o) => o.type !== "gap")) rows.push(button("開口をふさぐ", () => set({ openings: [] })));
       if (p.seg || p.poly) rows.push(button("この高さを全部の壁に", () => parts.update((q) => q.kind === "wall" && (q.seg || q.poly), { h: p.h, z0: p.z0, ...(p.seg ? { doorTop: p.doorTop, sill: p.sill, windowTop: p.windowTop } : {}) })));
     } else {
@@ -507,7 +576,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
   function renderList() {
     const groups = new Map();
     for (const p of parts.list) {
-      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.poly ? "柱" : "壁") : p.id;
+      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.rects ? "天井" : p.poly ? "柱" : "壁") : p.id;
       const g = groups.get(key) ?? { name: p.auto ? key : describePart(p), items: [] };
       g.items.push(p);
       groups.set(key, g);
@@ -594,6 +663,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
   $("fit").addEventListener("click", () => view !== "2d" && view3d?.setView("iso"));
   v3.plan.addEventListener("change", () => view3d?.renderer && getEdits() && view3d.setPlan(getEdits().entities, { scale: getScale(), hidden: viewer.hiddenLayers, visible: v3.plan.checked }));
   v3.xray.addEventListener("change", () => view3d?.renderer && view3d.setXray(v3.xray.checked));
+  v3.ceil.addEventListener("change", () => view3d?.renderer && view3d.setCeiling(v3.ceil.checked));
   $("v3d-undo").addEventListener("click", undo);
   v3.listBtn.addEventListener("click", () => {
     v3.list.hidden = !v3.list.hidden;
@@ -607,7 +677,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     tapWall,
     tapPipe,
     /** 建築図がドラッグされた: 「壁を自動で起こす」の画面で読み取る(開いていなければ開く)。 */
-    addWallsFrom: (file) => ($("wa").open ? pickOther(file) : autoWalls(file)),
+    addWallsFrom: (files) => ($("wa").open ? readSet(files) : autoWalls(files)),
     readWalls: () => wallsOfAll().walls,
     drawOver2d,
     get view() {
@@ -620,7 +690,7 @@ export function setup3d({ viewer, parts, getEdits, getModel, getScale, prefs, fl
     },
     /** 別の図面を開いたとき。 */
     reset() {
-      other = null;
+      set = null;
       version += 1;
       stale = true;
       selected = null;
