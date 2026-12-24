@@ -6,7 +6,7 @@ import { LayerPanel } from "./layer-panel.js";
 import { LayerBar } from "./layer-bar.js";
 import { OneDriveDialog } from "./onedrive-dialog.js";
 import { CLIENT_ID, EXPLORER_HOSTS } from "./config.js";
-import { describePayload, fetchDrawing, pickDrawingUrl } from "./remote-drop.js";
+import { countDragged, describePayload, fetchDrawing, pickDrawingUrl, pickDrawingUrls, remoteDrawing } from "./remote-drop.js";
 import { setupTools } from "./app-tools.js";
 import { LocalAnnotationStorage, fingerprintOf, storageKey } from "./annotations.js";
 import { FileLibrary } from "./library.js";
@@ -256,7 +256,7 @@ const hasFiles = (ev) => {
 };
 const payloadTexts = (dt) => {
   const get = (t) => { try { return dt.getData(t) || ""; } catch { return ""; } };
-  return { "text/uri-list": get("text/uri-list"), "text/plain": get("text/plain"), "text/html": get("text/html") };
+  return { "application/x-fb-drawings": get("application/x-fb-drawings"), "text/uri-list": get("text/uri-list"), "text/plain": get("text/plain"), "text/html": get("text/html") };
 };
 let dragDepth = 0;
 window.addEventListener("dragenter", (ev) => {
@@ -307,13 +307,24 @@ window.addEventListener("drop", (ev) => {
   if (files.length === 0) {
     // ファイルがなく、アドレスだけが落とされた(分割画面のエクスプローラーから)
     const texts = payloadTexts(ev.dataTransfer);
-    const target = pickDrawingUrl(Object.values(texts).join(" "), EXPLORER_HOSTS);
+    const targets = pickDrawingUrls(Object.values(texts).join(" "), EXPLORER_HOSTS), [target] = targets;
+    const get = (t) => { try { return ev.dataTransfer.getData(t); } catch { return ""; } };
+    const dragged = countDragged(get("application/x-fb-paths"), get("application/x-fb-kinds"));
+    if (!target && dragged.folder) return void say("エクスプローラーのフォルダは、そのままでは受け取れません。フォルダを開き、中の図面を全部選んでから、ドラッグしてください。");
+    if (targets.length < dragged.drawings) return void say(`選んだ図面 ${dragged.drawings}個のうち、${targets.length}個しか届きませんでした。エクスプローラーを一度閉じて開き直してから、もう一度ドラッグしてください。`);
+    if (targets.length > 1 || (toWalls && target)) {
+      // 中身は、使う図面だけを、あとで取りに行く
+      const list = targets.map((t) => remoteDrawing(t));
+      if (toWalls) toolkit.three.addWallsFrom(list);
+      else handleIncoming(list, pos);
+      return;
+    }
     if (!target) {
       say(`図面のアドレスではないため、開きません。${describePayload([...ev.dataTransfer.types], texts)}`);
       return;
     }
     say(`エクスプローラーから「${target.name}」を取得しています…`);
-    fetchDrawing(target).then((file) => (toWalls ? toolkit.three.addWallsFrom([file]) : handleIncoming([file], pos)), (err) => say(err.message));
+    fetchDrawing(target).then((file) => handleIncoming([file], pos), (err) => say(err.message));
     return;
   }
   if (toWalls) {
@@ -402,7 +413,13 @@ async function handleIncoming(files, pos) {
     });
     if (r.value === "pdf") toolkit.batchPdf(drawings, { onePdf: r.one, report: setStatus });
     else if (r.value === "walls") toolkit.three.addWallsFrom(drawings);
-    else if (r.value === "open") openFile(drawings[0]);
+    else if (r.value === "open") {
+      try {
+        openFile(drawings[0].remote ? await drawings[0].load() : drawings[0]);
+      } catch (err) {
+        setStatus(err.message);
+      }
+    }
     return;
   }
   const f = drawings[0];

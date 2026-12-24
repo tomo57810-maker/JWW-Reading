@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describePayload, fetchDrawing, pickDrawingUrl } from "../js/remote-drop.js";
+import { countDragged, describePayload, fetchDrawing, pickDrawingUrl, pickDrawingUrls, remoteDrawing } from "../js/remote-drop.js";
 
 const HOSTS = ["i-sf.tailbc9241.ts.net"];
 const ID = "tDaZkaYPHaHZmyE18U2Etw";
@@ -48,4 +48,23 @@ test("ドロップされたもの: 文章の中・HTMLのリンクからも拾�
   assert.match(d, /text\/plain/);
   assert.match(d, /C:\a b\.jww/);
   assert.match(describePayload([], {}), /なし/);
+});
+
+test("まとめてドラッグ: 全部のアドレスを受け取る。重なりと、よその接続先は除く。届いた数の不足に気づける", () => {
+  const list = [good("a.jww"), good("b.jww"), good("a.jww") + "?open=x", "https://evil.example/api/dfile/" + ID + "/c.jww", good("d.dxf")].join("\n");
+  assert.deepEqual(pickDrawingUrls(list, HOSTS).map((t) => t.name), ["a.jww", "b.jww", "d.dxf"]);
+  assert.deepEqual(countDragged('["/v/a.jww","/v/b.jww","/v/c.txt","/v/x.jww"]', "[false,false,false,true]"), { drawings: 2, folder: true });
+  assert.deepEqual(countDragged("", ""), { drawings: 0, folder: false });
+});
+
+test("アドレスだけの図面: 中身は、要るときに1回だけ取りに行く。失敗は、読むときに出る", async () => {
+  let n = 0;
+  const f = remoteDrawing({ url: good(), name: "a.jww" }, async () => (n++, { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1, 2]).buffer }));
+  assert.equal(n, 0);
+  f.prepare();
+  assert.equal((await f.arrayBuffer()).byteLength, 2);
+  assert.equal(n, 1);
+  const ng = remoteDrawing({ url: good(), name: "a.jww" }, async () => ({ ok: false, status: 403 }));
+  ng.prepare();
+  await assert.rejects(ng.arrayBuffer(), /期限が切れた/);
 });

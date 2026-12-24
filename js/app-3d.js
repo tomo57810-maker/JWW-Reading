@@ -160,14 +160,24 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       for (const [i, { file, kind }] of use.entries()) {
         // 階高と窓の高さが、もう分かっていれば、残りの断面図・矩計図は読まない
         if (kind === "section" && sheets.some((s) => s.window) && sheets.some((s) => s.heights?.size)) continue;
+        for (const next of use.slice(i, i + 3)) next.file.prepare?.(); // エクスプローラーから受け取った図面は、少し先まで取り始めておく
         msg.textContent = `読み取っています… ${i + 1}/${use.length}枚目「${file.name}」`;
         await new Promise((r) => setTimeout(r, 40));
         try {
-          const { model } = await loadModel(file.name, new Uint8Array(await file.arrayBuffer()));
+          let bytes;
+          try {
+            bytes = new Uint8Array(await file.arrayBuffer());
+          } catch (err) {
+            // エクスプローラーに届かない・期限切れ: 残りも同じなので、ここでやめて、わけを出す
+            if (file.remote) throw Object.assign(err, { stopAll: true });
+            throw err;
+          }
+          const { model } = await loadModel(file.name, bytes);
           if (stop()) return;
           const s = readSheet(file.name, model, kind, now);
           if (s) sheets.push(s);
-        } catch {
+        } catch (err) {
+          if (err?.stopAll) throw err;
           failed.push(file.name);
         }
         if (stop()) return;

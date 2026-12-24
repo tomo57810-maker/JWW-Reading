@@ -5,10 +5,11 @@
 const DRAWING_RE = /\.(jww|jwc|dxf)$/i;
 
 /**
- * 落とされたもの(文字列。アドレスの並び・文章・HTMLのどれでもよい)から、取りに行ってよい最初の図面のアドレスを選ぶ。なければ null。
+ * 落とされたもの(文字列。アドレスの並び・文章・HTMLのどれでもよい)から、取りに行ってよい図面のアドレスを、重なりを除いて、すべて選ぶ。
  * 端末によって、どの形式でアドレスが渡るかが違うため、文字列の中のhttpsのアドレスを、すべて調べる。
  */
-export function pickDrawingUrl(text, allowedHosts) {
+export function pickDrawingUrls(text, allowedHosts) {
+  const out = new Map();
   const found = String(text ?? "").match(/https:\/\/[^\s"'<>]+/g) ?? [];
   for (const line of found) {
     let u;
@@ -29,9 +30,51 @@ export function pickDrawingUrl(text, allowedHosts) {
     }
     if (!DRAWING_RE.test(name)) continue;
     // 問い合わせ部分(?open=…)は、別の用途の印。取りに行くときは付けない
-    return { url: `${u.origin}${u.pathname}`, name };
+    const url = `${u.origin}${u.pathname}`;
+    if (!out.has(url)) out.set(url, { url, name });
   }
-  return null;
+  return [...out.values()];
+}
+
+/** 最初の1つ。なければ null。 */
+export const pickDrawingUrl = (text, allowedHosts) => pickDrawingUrls(text, allowedHosts)[0] ?? null;
+
+/**
+ * エクスプローラーが、選んだものの場所として渡した一覧(x-fb-paths)のうちの、図面の数と、フォルダの有無。
+ * 届いたアドレスの数と比べて、一部しか届いていないことに気づくため。
+ */
+export function countDragged(pathsJson, kindsJson) {
+  const list = (t) => {
+    try {
+      const v = JSON.parse(t);
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  };
+  const kinds = list(kindsJson);
+  return { drawings: list(pathsJson).filter((p, i) => !kinds[i] && DRAWING_RE.test(String(p))).length, folder: kinds.includes(true) };
+}
+
+/** アドレスだけを持ち、中身は要るときに取りに行く「図面」。File と同じ name・arrayBuffer() を持つ。たくさんの中から数枚だけ使うとき、全部を取らずに済む。 */
+export function remoteDrawing(target, fetchFn = fetch) {
+  let got = null;
+  const load = () => (got ??= fetchDrawing(target, fetchFn));
+  return {
+    name: target.name,
+    remote: true,
+    load, // File にして返す
+    /** 先に取り始める(失敗は、arrayBuffer() のときに出す)。 */
+    prepare: () => void load().catch(() => {}),
+    /** 一度読んだら、中身を手放す(たくさん読んでも、メモリをためない)。 */
+    arrayBuffer: async () => {
+      try {
+        return await (await load()).arrayBuffer();
+      } finally {
+        got = null;
+      }
+    },
+  };
 }
 
 /** 何が渡されたかを、利用者(と開発者)が見て分かる短い文章にする。 */
