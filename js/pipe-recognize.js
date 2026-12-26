@@ -4,23 +4,10 @@
 // 手順: ①レイヤ名から系統を決める ②同じ直線の上の切れ端をつなぐ ③継手・記号の短線を除く ④端どうし・T字をつなぐ ⑤口径を文字から読む
 // 長さは実寸(mm)で扱い、戻り値の座標は用紙mm。
 
-/** 系統ごとの、名前の見分け方と初期値。z: 天井配管のときの中心高さ、zu: 床下配管のときの中心高さ(いずれも床=0、mm)。a: 口径(A)。 */
-export const PIPE_SYSTEMS = [
-  { key: "vent", name: "通気", rx: /通気|vent/i, a: 50, z: 2600, zu: -350, color: 134, drain: false },
-  { key: "waste", name: "雑排水", rx: /雑排|雑用排|実験.*排水|厨房排水/, a: 65, z: -500, zu: -500, color: 92, drain: true },
-  { key: "soil", name: "汚水", rx: /汚水|汚物|排水/, a: 100, z: -500, zu: -500, color: 212, drain: true },
-  { key: "rain", name: "雨水", rx: /雨水/, a: 100, z: 2700, zu: -500, color: 150, drain: true },
-  { key: "hot", name: "給湯", rx: /給湯|湯管|返湯/, a: 20, z: 2700, zu: -250, color: 32, drain: false },
-  { key: "water", name: "給水", rx: /給水|上水|井水|市水|中水|雑用水/, a: 25, z: 2700, zu: -250, color: 150, drain: false },
-  { key: "gas", name: "ガス", rx: /ガス|ｶﾞｽ|gas/i, a: 20, z: 2800, zu: -200, color: 1, drain: false },
-  { key: "fire", name: "消火", rx: /消火|スプリンクラ|ｽﾌﾟﾘﾝｸﾗ/, a: 50, z: 2800, zu: -250, color: 1, drain: false },
-  { key: "hvac", name: "冷温水・冷媒", rx: /冷温水|冷水|温水|冷却水|冷媒|蒸気|ドレン/, a: 32, z: 2700, zu: -250, color: 140, drain: false },
-];
+import { readLegend, readRefSizes, readTexts, copper, symbolReader } from "./mep-symbols.js";
+import { liquidFor, odOf, PIPE_OD, PIPE_SYSTEMS } from "./pipe-systems.js";
+export { odOf, PIPE_OD, PIPE_SYSTEMS };
 const NOT_PIPE = /立上|立下|文字|名称|器具|機器|機番|記号|凡例|シンボル|ハッチ|hatch|寸法|ダクト|duct|据付|湯器/i;
-
-/** 呼び径(A) → 外径(mm)。JIS G 3452 の値。 */
-export const PIPE_OD = { 10: 17.3, 13: 17.3, 15: 21.7, 20: 27.2, 25: 34.0, 30: 42.7, 32: 42.7, 40: 48.6, 50: 60.5, 65: 76.3, 75: 89.1, 80: 89.1, 100: 114.3, 125: 139.8, 150: 165.2, 200: 216.3, 250: 267.4, 300: 318.5 };
-export const odOf = (a) => PIPE_OD[a] ?? Math.max(10, a * 1.1);
 
 export function systemOf(name) {
   if (!name || NOT_PIPE.test(name)) return null;
@@ -31,7 +18,7 @@ const clean = (t) => (t ?? "").normalize("NFKC").trim();
 
 /** 図面に「床下配管」と書いてあるか。 */
 export function isUnderFloor(entities) {
-  return entities.some((e) => e && e.type === "TEXT" && /床下配管|床下ﾋﾟｯﾄ|床下ピット/.test(e.content ?? ""));
+  return entities.some((e) => e && e.type === "TEXT" && /床下配管|床下ﾋﾟｯﾄ|床下ピット|ピット配管|ﾋﾟｯﾄ配管/.test(e.content ?? ""));
 }
 
 /** 配管らしいレイヤの一覧: [{layer, name, system, len(実寸mm)}] */
@@ -102,18 +89,19 @@ const mk = (x1, y1, x2, y2, color) => {
 function mergeRuns(lines, texts) {
   // 曲がり角: 向きの違う、長い線の端があるところ。ここでは、すき間を越えてつながない
   const ends = new Grid(500);
-  for (const l of lines) if (l.len > 250) for (const [x, y] of [[l.x1, l.y1], [l.x2, l.y2]]) ends.add({ x, y, l }, x, y, x, y);
+  for (const l of lines) if (l.len > 250 || l.corner) for (const [x, y] of [[l.x1, l.y1], [l.x2, l.y2]]) ends.add({ x, y, l }, x, y, x, y);
   const turnsAt = (x, y, l) => [...ends.find(x, y, 30)].some((p) => p.l !== l && Math.hypot(p.x - x, p.y - y) < 30 && Math.abs(p.l.ux * l.uy - p.l.uy * l.ux) > 0.2);
   const groups = new Map();
   for (const l of lines) {
     let a = (Math.atan2(l.uy, l.ux) * 180) / Math.PI;
     if (a < 0) a += 180;
-    const k = Math.round(a) % 180; // 1度きざみ
+    const k = `${Math.round(a) % 180}${l.style ? `|${l.style}` : ""}`; // 1度きざみ(文字から見つけた管は、線種ごと)
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(l);
   }
   const out = [];
-  for (const [deg, ls] of groups) {
+  for (const [name, ls] of groups) {
+    const deg = parseInt(name, 10);
     const best = ls.reduce((p, q) => (q.len > p.len ? q : p));
     let t = Math.atan2(best.uy, best.ux);
     if (Math.abs(deg % 90) === 0 && best.len < 100) t = (deg * Math.PI) / 180;
@@ -133,7 +121,7 @@ function mergeRuns(lines, texts) {
       const tint = (o, q) => o.colors.set(q.l.color, (o.colors.get(q.l.color) ?? 0) + (q.b - q.a));
       const close = () => {
         const [x1, y1] = at(cur.a, cur.d), [x2, y2] = at(cur.b, cur.d);
-        out.push({ ...mk(x1, y1, x2, y2, [...cur.colors].sort((p, q) => q[1] - p[1])[0][0]), parts: cur.parts });
+        out.push({ ...mk(x1, y1, x2, y2, [...cur.colors].sort((p, q) => q[1] - p[1])[0][0]), parts: cur.parts, style: ls[0].style });
       };
       tint(cur, row[0]);
       for (let k = 1; k < row.length; k++) {
@@ -218,6 +206,61 @@ function polyCircles(lines, circles) {
   return used.size ? lines.filter((l) => !used.has(l)) : lines;
 }
 
+/** 丸めた曲がり角(短い線に分けて描かれた円弧)を、とがった角にもどす。角の両側の管が、1つの点で出会うようにするため。 */
+export function sharpenCorners(lines) {
+  const tiny = lines.filter((l) => l.len < 70);
+  if (tiny.length < 3) return lines;
+  const key = (x, y) => `${Math.round(x)},${Math.round(y)}`;
+  const at = new Map();
+  tiny.forEach((l) => [[l.x1, l.y1], [l.x2, l.y2]].forEach(([x, y]) => {
+    const k = key(x, y);
+    if (!at.has(k)) at.set(k, []);
+    at.get(k).push(l);
+  }));
+  const near = (x, y, me) => {
+    const out = [], cx = Math.round(x), cy = Math.round(y);
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const l of at.get(`${cx + i},${cy + j}`) ?? []) if (l !== me && !out.includes(l)) out.push(l);
+    return out;
+  };
+  const used = new Set(), made = [];
+  const turn = (a, b) => (Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) * 180) / Math.PI;
+  for (const s of tiny) {
+    if (used.has(s)) continue;
+    // 端から端まで、同じ向きに少しずつ曲がる並びをたどる
+    const chain = [{ l: s, p: [s.x1, s.y1], q: [s.x2, s.y2], u: [s.ux, s.uy] }];
+    let sign = 0;
+    const grow = (front) => {
+      for (;;) {
+        const e = front ? chain[0] : chain[chain.length - 1], tip = front ? e.p : e.q;
+        const next = near(tip[0], tip[1], e.l).filter((l) => !used.has(l) && !chain.some((c) => c.l === l));
+        if (next.length !== 1) return;
+        const l = next[0], same = Math.hypot(l.x1 - tip[0], l.y1 - tip[1]) < 3;
+        const p = same ? [l.x1, l.y1] : [l.x2, l.y2], q = same ? [l.x2, l.y2] : [l.x1, l.y1];
+        const it = front ? { l, p: q, q: p } : { l, p, q };
+        it.u = [(it.q[0] - it.p[0]) / l.len, (it.q[1] - it.p[1]) / l.len];
+        const a = front ? turn(it.u, e.u) : turn(e.u, it.u);
+        if (Math.abs(a) > 35 || Math.abs(a) < 0.5 || (sign && Math.sign(a) !== sign)) return;
+        sign = Math.sign(a);
+        if (front) chain.unshift(it);
+        else chain.push(it);
+      }
+    };
+    grow(false);
+    grow(true);
+    if (chain.length < 3) continue;
+    let sum = 0;
+    for (let i = 1; i < chain.length; i++) sum += Math.abs(turn(chain[i - 1].u, chain[i].u));
+    if (sum < 20 || sum > 125) continue; // 円・立管の記号は、そのまま
+    const A = chain[0], B = chain[chain.length - 1], den = A.u[0] * B.u[1] - A.u[1] * B.u[0];
+    if (Math.abs(den) < 0.1) continue;
+    const t = ((B.q[0] - A.p[0]) * B.u[1] - (B.q[1] - A.p[1]) * B.u[0]) / den, x = A.p[0] + A.u[0] * t, y = A.p[1] + A.u[1] * t;
+    if (!(t > 0) || t > 900) continue;
+    chain.forEach((c) => used.add(c.l));
+    for (const l of [mk(A.p[0], A.p[1], x, y, s.color), mk(x, y, B.q[0], B.q[1], s.color)]) made.push(Object.assign(l, { corner: true, style: s.style }));
+  }
+  return used.size ? [...lines.filter((l) => !used.has(l)), ...made] : lines;
+}
+
 /** 管の途中に、中央で直交・交差する短い線(継手・バルブの記号)を除く。 */
 function dropTicks(runs) {
   const grid = new Grid();
@@ -236,8 +279,8 @@ function dropTicks(runs) {
   });
 }
 
-/** 管と立管の丸から、節点と辺の網を作る。 */
-function buildNets(runs, circles) {
+/** 管と立管の丸から、節点と辺の網を作る。bridge: ほかの管と交差する所で切ってある管を、つなぐ。 */
+function buildNets(runs, circles, bridge = false) {
   const JOIN = 48;
   const grid = new Grid();
   runs.forEach((r) => {
@@ -319,6 +362,35 @@ function buildNets(runs, circles) {
       }
     }
   });
+  if (bridge) {
+    // どこにもつながっていない端から、まっすぐ先(交差する管の向こう)にある、別の管の端
+    const tips = new Grid(500);
+    runs.forEach((r) => [0, 1].forEach((k) => tips.add({ r, k, x: k ? r.x2 : r.x1, y: k ? r.y2 : r.y1 }, k ? r.x2 : r.x1, k ? r.y2 : r.y1, k ? r.x2 : r.x1, k ? r.y2 : r.y1)));
+    for (const r of runs) for (const k of [0, 1]) {
+      if (!r.free[k]) continue;
+      const x = k ? r.x2 : r.x1, y = k ? r.y2 : r.y1, ux = k ? r.ux : -r.ux, uy = k ? r.uy : -r.uy;
+      let best = null;
+      for (const p of tips.find(x + ux * 250, y + uy * 250, 400)) {
+        if (p.r === r) continue;
+        const f = (p.x - x) * ux + (p.y - y) * uy, off = Math.abs(-(p.x - x) * uy + (p.y - y) * ux);
+        if (f < 10 || f > 520 || off > 40 || (best && f >= best.f)) continue;
+        const crossed = [...grid.find(x + (ux * f) / 2, y + (uy * f) / 2, f / 2 + 60)].some((q) => {
+          if (q === r || q === p.r || q.len < 300) return false;
+          const t = crossT({ x1: x, y1: y, ux, uy }, q);
+          return t !== null && t > 0 && t < f && project(q, x + ux * t, y + uy * t).t > -20 && project(q, x + ux * t, y + uy * t).t < q.len + 20;
+        });
+        if (crossed) best = { f, p };
+      }
+      if (!best) continue;
+      r.free[k] = best.p.r.free[best.p.k] = false;
+      const t = crossT(r, best.p.r);
+      if (t !== null && Math.abs(t - (k ? r.len : 0)) < 600) {
+        const m = node(r.x1 + r.ux * t, r.y1 + r.uy * t, 2);
+        union(m, r.end[k]);
+        union(m, best.p.r.end[best.p.k]);
+      } else union(r.end[k], best.p.r.end[best.p.k]);
+    }
+  }
   // 管が1本だけの立管は、管の直線の上に置く(記号の中心が、少しずれて描かれていることがある)
   for (const c of risers) if (c.runs === 1 && find(c.n) === c.n) Object.assign(nodes[c.n], c.foot);
   const edges = [];
@@ -356,13 +428,26 @@ function pruneStubs(net) {
   }
 }
 
-/** 「50、65、100」のような口径の文字を、引出線をたどって、管に当てはめる。 */
-function readSizes(entities, allEdges, { scale, isVisible, bounds }) {
-  const texts = [];
+/** 「50、65、100」「200φ」「32.Ⓑ」のような口径の文字を、引出線をたどって、管に当てはめる。refSizes: 冷媒の記号(Ⓐなど)ごとの太さ。 */
+function readSizes(entities, allEdges, { scale, isVisible, bounds, refSizes = new Map() }) {
+  const texts = [], rings = [];
+  if (refSizes.size) for (const e of entities) if (e?.type === "CIRCLE" && isVisible(e)) rings.push([e.center_x * scale, e.center_y * scale, e.radius * scale]);
+  const ring = (e, h) => {
+    const x = ((e.x + (e.end_x ?? e.x)) / 2) * scale, y = e.y * scale;
+    return rings.some(([a, b, r]) => r > h * 0.5 && r < h * 2 && Math.hypot(a - x, b - y) < r);
+  };
   for (const e of entities) {
     if (!e || e.type !== "TEXT" || !isVisible(e)) continue;
-    const t = clean(e.content);
-    if (/^\d{2,3}([、,・\/ ]+\d{2,3})*$/.test(t)) {
+    const t = clean(e.content).replace(/[.、,]$/, "");
+    const phi = [...t.matchAll(/(\d{2,4})\s*[φΦø]|[φΦø]\s*(\d{2,4})/g)].map((m) => Number(m[1] ?? m[2]));
+    if (refSizes.has(t) && (/[①-⑳]/.test(t) || ring(e, (e.height || 2.5) * scale))) texts.push({ e, nums: [refSizes.get(t).gas], kind: "ref" });
+    else if (phi.length && phi.every((v) => v >= 50 && v <= 2000) && t.length < 24) {
+      const n = Number(t.match(/[φΦø]\s*[×x]\s*(\d)$/)?.[1] ?? 1);
+      texts.push({ e, nums: phi.length === 1 ? new Array(n).fill(phi[0]) : phi, kind: "duct" });
+    } else if (/^φ?\d{1,2}\.\d{1,2}\s*[φ/×x・-]+\s*φ?\d{1,2}\.\d{1,2}φ?$/.test(t)) {
+      const v = t.match(/\d{1,2}\.\d{1,2}/g).map((q) => copper(Number(q)));
+      if (v.every(Boolean)) texts.push({ e, nums: [Math.max(...v)], kind: "ref" });
+    } else if (/^\d{2,3}([、,・\/ ]+\d{2,3})*$/.test(t)) {
       const nums = t.split(/[、,・\/ ]+/).map(Number);
       if (nums.every((v) => PIPE_OD[v])) texts.push({ e, nums });
     } else {
@@ -398,7 +483,22 @@ function readSizes(entities, allEdges, { scale, isVisible, bounds }) {
     return hits.filter((h, i) => !hits.slice(0, i).some((k) => Math.hypot(k.x - h.x, k.y - h.y) < 12));
   };
   let assigned = 0;
-  for (const { e, nums, tag } of texts) {
+  const lined = new Map(); // 同じ下線の上に並ぶ文字(「32.」「Ⓑ」「Ⓑ」)は、まとめて読む
+  const give = (hits, sizes, order = (q) => q) => {
+    // 種類(冷媒・ダクト・ほか)ごとに、読む順に当てはめる
+    let n = 0;
+    for (const kind of ["ref", "duct", undefined]) {
+      const hs = hits.filter((q) => q.g.kind === kind), ns = sizes.filter((q) => q.kind === kind);
+      if (!hs.length || !ns.length || (hs.length !== ns.length && new Set(ns.map((q) => q.v)).size > 1)) continue;
+      order(hs).forEach((q, i) => {
+        q.g.edge.nominal = ns[Math.min(i, ns.length - 1)].v;
+        n += 1;
+      });
+    }
+    assigned += n;
+    return n;
+  };
+  for (const { e, nums, tag, kind } of texts) {
     const x = e.x * scale, y = e.y * scale, h = (e.height || 2.5) * scale, rot = ((e.rotation ?? 0) * Math.PI) / 180;
     const w = Math.hypot((e.end_x ?? e.x) - e.x, (e.end_y ?? e.y) - e.y) * scale || h * 0.8 * clean(e.content).length;
     const ux = Math.cos(rot), uy = Math.sin(rot);
@@ -427,6 +527,12 @@ function readSizes(entities, allEdges, { scale, isVisible, bounds }) {
       if (!under || p.off < under.off) under = { l, off: p.off };
     }
     let hits = [];
+    if (under && (kind || refSizes.size)) {
+      const k = under.l;
+      if (!lined.has(k)) lined.set(k, { ux, uy, items: [] });
+      lined.get(k).items.push({ s: cx * ux + cy * uy, nums, kind, cx, cy, h, w });
+      continue;
+    }
     if (under) {
       // 下線そのものが管を横切るとき: 文字の向きに、読む順。下線の端から直角に折れた線が横切るとき: 折れ曲がりから遠いほうから、読む順
       const along = crossing(under.l).sort((p, q) => (p.x - q.x) * ux + (p.y - q.y) * uy);
@@ -451,11 +557,143 @@ function readSizes(entities, allEdges, { scale, isVisible, bounds }) {
     }
     if (hits.length === 0 || hits.length !== nums.length) continue;
     hits.forEach((q, i) => {
+      if (q.g.kind !== kind) return;
       q.g.edge.nominal = nums[i];
       assigned += 1;
     });
   }
+  for (const [l, { ux, uy, items }] of lined) {
+    items.sort((p, q) => p.s - q.s);
+    const sizes = items.flatMap((q) => q.nums.map((v) => ({ v, kind: q.kind })));
+    const along = crossing(l).sort((p, q) => (p.x - q.x) * ux + (p.y - q.y) * uy), legs = [];
+    for (const [ex, ey] of [[l.x1, l.y1], [l.x2, l.y2]]) for (const q of lines.find(ex, ey, 30)) {
+      if (q === l || q.layer !== l.layer || Math.abs(q.ux * l.ux + q.uy * l.uy) > 0.97 || q.len < 90) continue;
+      if (Math.min(Math.hypot(q.x1 - ex, q.y1 - ey), Math.hypot(q.x2 - ex, q.y2 - ey)) < 30) legs.push(crossing(q).sort((a, b) => Math.hypot(b.x - ex, b.y - ey) - Math.hypot(a.x - ex, a.y - ey)));
+    }
+    if ([along, ...legs].some((h) => h.length && give(h, sizes))) continue;
+    // 下線に見えたものが、管そのもの(管のすぐ上に書いた口径)
+    if (sizes.length !== 1) continue;
+    const t = items[0];
+    let best = null;
+    for (const g of grid.find(t.cx, t.cy, t.h * 2.2 + 100)) {
+      if (Math.abs(g.ux * ux + g.uy * uy) < 0.95 || g.kind !== t.kind) continue;
+      const p = project(g, t.cx, t.cy);
+      if (p.t > -100 && p.t < g.len + 100 && p.off < t.h * 1.8 && (!best || p.off < best.off)) best = { g, off: p.off };
+    }
+    if (best) {
+      best.g.edge.nominal = sizes[0].v;
+      assigned += 1;
+    }
+  }
   return assigned;
+}
+
+/** 線の途中に書いた文字(R・D・SA など)の両側にある線: どの線種(レイヤと色)が、管・ダクトか。 */
+function findLettered(entities, letters, { scale, isVisible, bounds }) {
+  const styles = new Map();
+  if (!letters.length) return styles;
+  const ends = new Grid(500);
+  for (const e of entities) {
+    if (!e || e.type !== "LINE" || !isVisible(e) || outside(e, bounds)) continue;
+    const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color);
+    if (l.len < 60) continue;
+    l.style = `${e.layer}|${e.color}`;
+    ends.add({ x: l.x1, y: l.y1, ux: l.ux, uy: l.uy, l }, l.x1, l.y1, l.x1, l.y1);
+    ends.add({ x: l.x2, y: l.y2, ux: -l.ux, uy: -l.uy, l }, l.x2, l.y2, l.x2, l.y2);
+  }
+  for (const t of letters) {
+    let pick = null;
+    for (const [ux, uy, w] of [[t.ux, t.uy, t.w], [-t.uy, t.ux, t.h]]) {
+      const side = { 1: null, "-1": null };
+      for (const p of ends.find(t.cx, t.cy, w / 2 + t.h * 2.2)) {
+        const f = (p.x - t.cx) * ux + (p.y - t.cy) * uy, off = Math.abs(-(p.x - t.cx) * uy + (p.y - t.cy) * ux), k = Math.sign(f) || 1;
+        // 文字から遠ざかる向きに、のびる線
+        if (off > t.h * 0.5 || Math.abs(f) > w / 2 + t.h * 2 || Math.abs(f) < w * 0.3 || (p.ux * ux + p.uy * uy) * k < 0.98) continue;
+        if (!side[k] || Math.abs(f) < side[k].f) side[k] = { f: Math.abs(f), p };
+      }
+      const got = [side[1], side[-1]].filter(Boolean);
+      if (got.length > (pick?.length ?? 0)) pick = got;
+    }
+    for (const g of pick ?? []) {
+      const s = styles.get(g.p.l.style) ?? { n: 0, both: 0, lines: 0, keys: new Map(), layer: g.p.l.style.slice(0, g.p.l.style.lastIndexOf("|")) };
+      s.n += 1;
+      if (pick.length === 2 && pick[0].p.l.style === pick[1].p.l.style) s.both += 0.5;
+      s.keys.set(t.system.key, (s.keys.get(t.system.key) ?? 0) + 1);
+      styles.set(g.p.l.style, s);
+    }
+  }
+  // 線の途中にある文字が、1つもない線種や、ほかの線種にくらべて、ごく少ない線種(たまたま文字が重なった、機器や壁の線)は、除く
+  const top = new Map();
+  for (const s of styles.values()) for (const [k, n] of s.keys) top.set(k, Math.max(top.get(k) ?? 0, s.both ? n : 0));
+  for (const e of entities) if (e?.type === "LINE") {
+    const s = styles.get(`${e.layer}|${e.color}`);
+    if (s) s.lines += 1;
+  }
+  for (const [k, s] of styles) if (s.both < 1 || (s.n < s.lines * 0.05 && ![...s.keys].some(([q, n]) => n >= top.get(q) * 0.25))) styles.delete(k);
+  return styles;
+}
+
+/** 文字から見つけた管に、端と端でつながる、同じレイヤの別の色の線を足す(色だけを間違えて描いた所)。 */
+function addTouching(lines, rest) {
+  const ends = new Grid(200), put = (l) => [[l.x1, l.y1], [l.x2, l.y2]].forEach(([x, y]) => ends.add({ x, y }, x, y, x, y));
+  const touch = (x, y) => [...ends.find(x, y, 8)].some((p) => Math.hypot(p.x - x, p.y - y) < 8);
+  lines.forEach(put);
+  let left = rest;
+  for (let pass = 0; pass < 12 && left.length; pass++) {
+    const next = left.filter((l) => touch(l.x1, l.y1) || touch(l.x2, l.y2));
+    if (!next.length) break;
+    next.forEach((l) => {
+      lines.push(l);
+      put(l);
+    });
+    const got = new Set(next);
+    left = left.filter((l) => !got.has(l));
+  }
+}
+
+/** 管(辺)ごとに、いちばん近い文字の系統を決める。文字のない網は、fallback の系統(null なら捨てる)。 */
+function labelEdges(net, letters, fallback) {
+  const E = net.edges, grid = new Grid();
+  for (const e of E) {
+    const p = net.nodes[e.a], q = net.nodes[e.b];
+    e.line = mk(p.x, p.y, q.x, q.y, 0);
+    grid.addLine(e, p.x, p.y, q.x, q.y);
+    e.system = null;
+    e.far = Infinity;
+  }
+  const queue = [];
+  for (const t of letters) {
+    let best = null;
+    for (const e of grid.find(t.cx, t.cy, t.w + t.h * 2)) {
+      const p = project(e.line, t.cx, t.cy), over = Math.max(0, -p.t, p.t - e.line.len);
+      if (p.off > t.h * 0.75 || over > t.w / 2 + t.h * 2) continue;
+      const d = p.off + over;
+      if (!best || d < best.d) best = { e, d };
+    }
+    if (best && best.d < best.e.far) queue.push({ e: best.e, d: best.d, s: t.system });
+  }
+  const at = new Map();
+  for (const e of E) for (const n of [e.a, e.b]) {
+    if (!at.has(n)) at.set(n, []);
+    at.get(n).push(e);
+  }
+  while (queue.length) {
+    let k = 0;
+    for (let i = 1; i < queue.length; i++) if (queue[i].d < queue[k].d) k = i;
+    const { e, d, s } = queue.splice(k, 1)[0];
+    if (d >= e.far) continue;
+    e.far = d;
+    e.system = s;
+    for (const n of [e.a, e.b]) for (const f of at.get(n)) {
+      const to = d + e.len / 2 + f.len / 2 + (f.run.color === e.run.color ? 0 : 3000); // 線の色が変わる所は、別の管のことが多い
+      if (to < f.far) queue.push({ e: f, d: to, s });
+    }
+  }
+  for (const e of E) if (!e.system) {
+    e.system = fallback(e);
+    e.guess = true; // 文字が付いていない(同じ線種の、ほかの管から決めた)
+  }
+  net.edges = E.filter((e) => e.system);
 }
 
 /** 口径の分かった辺から、つながった辺へ、近い順に広げる。 */
@@ -491,12 +729,33 @@ function spreadSizes(edges, fallback) {
 /**
  * 配管を読み取る。
  * picks: [{layer, system}](省略すると、レイヤ名から自動)。near: {x,y}(用紙mm)を指定すると、その点を通る1つの網だけを返す。
+ * reader: 線の途中の文字 → 系統(mep-symbols.js の symbolReader)。省略すると、この図面の凡例から作る。false なら、文字を使わない。
  * 戻り値: { nets: [{ system, layer, color, nodes: [[x,y]](用紙mm), edges: [[a,b,口径]], risers: [[節点, 口径]], len(実寸mm) }], sized: 口径を読めた数 }
  */
-export function recognizePipes(entities, { scale = 100, bounds = null, isVisible = () => true, names = new Map(), picks = null, near = null, minNet = 700, sizes = true } = {}) {
-  const list = picks ?? findPipeLayers(entities, { scale, bounds, isVisible, names }).map(({ layer, system }) => ({ layer, system }));
+export function recognizePipes(entities, { scale = 100, bounds = null, isVisible = () => true, names = new Map(), picks = null, near = null, minNet = 700, sizes = true, reader = null, refSizes = null } = {}) {
+  let list = picks ?? findPipeLayers(entities, { scale, bounds, isVisible, names }).map(({ layer, system }) => ({ layer, system }));
+  // 線の途中の文字
+  const words = picks || reader === false ? [] : readTexts(entities, scale, isVisible), legend = readLegend(words), read = reader || symbolReader([legend.map]);
+  const own = new Set(legend.at), letters = [];
+  for (const t of words) {
+    const system = !own.has(t) && t.s.length <= 4 ? read(t.s) : null;
+    if (system) letters.push({ ...t, system });
+  }
+  const styles = findLettered(entities, letters, { scale, isVisible, bounds });
+  // 名前で配管と分かるレイヤでも、その系統の文字が、ほかのレイヤの線にだけ付いているときは、使わない(レイヤ名と中身が違う図面)
+  const lettered = new Map();
+  for (const s of styles.values()) for (const k of s.keys.keys()) lettered.set(k, (lettered.get(k) ?? new Set()).add(s.layer));
+  if (styles.size) list = list.filter((p) => !lettered.has(p.system.key) || lettered.get(p.system.key).has(p.layer));
   const wanted = new Map(list.map((p) => [p.layer, p]));
-  const lines = new Map(), circles = new Map();
+  const loose = new Set([...styles].filter(([, s]) => !wanted.has(s.layer)).map(([k]) => k)); // 文字だけから分かった線種
+  const looseLayers = new Set([...loose].map((k) => styles.get(k).layer)), spare = [];
+  // 文字のない切れ端は、同じ線種のほとんどが1つの系統なら、その系統とみる
+  const usual = new Map([...styles].map(([k, s]) => {
+    const [key, n] = [...s.keys].sort((p, q) => q[1] - p[1])[0], all = [...s.keys.values()].reduce((p, q) => p + q, 0);
+    return [k, n >= all * 0.8 ? letters.find((t) => t.system.key === key).system : null];
+  }));
+  const LOOSE = "*文字";
+  const lines = new Map(), circles = new Map(), rounds = [];
   const texts = new Grid(1000);
   for (const e of entities) {
     if (!e || !isVisible(e)) continue;
@@ -506,6 +765,20 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       const x = ((e.x + (e.end_x ?? e.x)) / 2) * scale, y = ((e.y + (e.end_y ?? e.y)) / 2) * scale;
       texts.add({ x, y }, x, y, x, y);
       continue;
+    }
+    if (loose.size && e.type === "CIRCLE" && e.radius * scale >= 25 && e.radius * scale <= 170) rounds.push({ x: e.center_x * scale, y: e.center_y * scale, r: e.radius * scale });
+    if (loose.has(`${e.layer}|${e.color}`) && e.type === "LINE" && !outside(e, bounds)) {
+      const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color);
+      if (l.len >= 2) {
+        l.style = `${e.layer}|${e.color}`;
+        if (!lines.has(LOOSE)) lines.set(LOOSE, []);
+        lines.get(LOOSE).push(l);
+      }
+      continue;
+    }
+    if (looseLayers.has(e.layer) && e.type === "LINE" && !outside(e, bounds)) {
+      const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color);
+      if (l.len >= 2) spare.push(Object.assign(l, { style: `${e.layer}|${e.color}` }));
     }
     if (!wanted.has(e.layer)) continue;
     if (e.type === "LINE" && !outside(e, bounds)) {
@@ -524,21 +797,37 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       else circles.get(e.layer).push(c);
     }
   }
-  const merged = [];
+  if (spare.length) addTouching(lines.get(LOOSE), spare);
+  const merged = [], allRounds = rounds;
+  // 系統の札を引き出した線・上下の階の図を結ぶ線は、建物の向きから30度・60度などのきりのよい角度で引く。管ではないので除く
+  const dirOf = (ux, uy) => ((((Math.atan2(uy, ux) * 180) / Math.PI) % 45) + 45) % 45;
+  let facing = null; // 建物の向き(長い線の、いちばん多い向き。45度おき)
+  const straight = (runs) => {
+    if (facing === null) {
+      const by = new Map();
+      for (const e of entities) if (e?.type === "LINE" && isVisible(e)) {
+        const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale), k = Math.round(dirOf(l.ux, l.uy)) % 45;
+        if (l.len > 1000) by.set(k, (by.get(k) ?? 0) + l.len);
+      }
+      facing = [...by].sort((p, q) => q[1] - p[1])[0]?.[0] ?? 0;
+    }
+    return runs.filter((r) => r.len < 600 || ![15, 30].some((v) => Math.abs(((dirOf(r.ux, r.uy) - facing + 45) % 45) - v) < 1));
+  };
   for (const [layer, ls] of lines) {
-    const rounds = [...(circles.get(layer) ?? [])];
-    const runs = mergeRuns(polyCircles(ls, rounds), texts);
+    const rounds = layer === LOOSE ? joinRounds(loose.size ? allRounds : []) : [...(circles.get(layer) ?? [])];
+    const runs = mergeRuns(polyCircles(sharpenCorners(ls), rounds), texts);
     const tint = new Map();
     for (const r of runs) if (r.len > 600) tint.set(r.color, (tint.get(r.color) ?? 0) + r.len);
     merged.push({ layer, rounds, runs, main: [...tint].sort((p, q) => q[1] - p[1])[0]?.[0] });
   }
   // ほかの系統の色で描かれた長い管は、その系統に入れる(レイヤの入れまちがい)
   for (const m of merged) {
+    if (m.layer === LOOSE) continue;
     m.runs = m.runs.filter((r) => {
       if (r.color === m.main) return true;
       if (r.color === 7 && m.main !== undefined) return false; // 黒(白)の線は、枠・引出線・表
       if (r.len < 600) return true;
-      const to = merged.filter((q) => q !== m && q.main === r.color);
+      const to = merged.filter((q) => q !== m && q.layer !== LOOSE && q.main === r.color);
       if (to.length !== 1) return true;
       to[0].runs.push(r);
       return false;
@@ -546,23 +835,25 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
   }
   const all = [];
   for (const { layer, rounds, runs: raw } of merged) {
-    const { system } = wanted.get(layer);
-    const runs = dropTicks(raw);
-    const net = buildNets(runs, rounds);
+    const runs = dropTicks(straight(raw)), net = buildNets(runs, rounds, layer === LOOSE);
     pruneStubs(net);
-    all.push({ layer, system, net });
+    const system = wanted.get(layer)?.system ?? null;
+    labelEdges(net, letters, (e) => system ?? usual.get(e.run.style) ?? null);
+    all.push({ layer, net });
   }
   // 口径の文字を、全部の系統の管と照らし合わせる
   const flat = [];
-  for (const { net, system } of all) {
+  for (const { net } of all) {
     for (const e of net.edges) {
-      const p = net.nodes[e.a], q = net.nodes[e.b];
-      flat.push({ ...mk(p.x, p.y, q.x, q.y, 0), edge: e, drain: system.drain || system.key === "vent" });
+      const p = net.nodes[e.a], q = net.nodes[e.b], s = e.system;
+      flat.push({ ...mk(p.x, p.y, q.x, q.y, 0), edge: e, drain: s.drain || s.key.startsWith("vent"), kind: s.duct ? "duct" : s.key === "ref" ? "ref" : undefined });
     }
   }
-  const sized = sizes ? readSizes(entities, flat, { scale, isVisible, bounds }) : 0;
+  const pairs = new Map([...(refSizes ?? []), ...readRefSizes(words)]);
+  const sized = sizes ? readSizes(entities, flat, { scale, isVisible, bounds, refSizes: pairs }) : 0;
   const nets = [];
-  for (const { layer, system, net } of all) {
+  for (const { layer, net: whole } of all) for (const key of new Set(whole.edges.map((e) => e.system.key))) {
+    const net = { ...whole, edges: whole.edges.filter((e) => e.system.key === key) }, system = net.edges[0].system;
     // つながったかたまりに分ける
     const comp = new Map();
     const parent = new Map();
@@ -582,6 +873,8 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       const inNet = new Set(edges.flatMap((e) => [e.a, e.b]));
       const rs = net.risers.filter((c) => c.used && inNet.has(net.find(c.n)));
       if (len < (rs.length ? minNet * 0.5 : minNet)) continue;
+      // 小さな四角だけの輪は、機器(給湯器など)の外形
+      if (len < 4000 && edges.length >= 4 && edges.every((e) => [e.a, e.b].every((n) => edges.filter((f) => f.a === n || f.b === n).length === 2))) continue;
       const fallback = system.a;
       const known = edges.some((e) => e.nominal || e.hint);
       spreadSizes(edges, fallback);
@@ -600,7 +893,8 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       });
       const seen = new Set();
       const R = rs.map((c) => [id(net.find(c.n)), Math.max(...edges.filter((e) => e.a === net.find(c.n) || e.b === net.find(c.n)).map((e) => e.nominal), 0) || fallback]).filter(([n]) => !seen.has(n) && seen.add(n));
-      nets.push({ layer, system, color: [...colors].sort((p, q) => q[1] - p[1])[0][0], nodes, edges: E, risers: R, len, known });
+      const liq = system.key === "ref" ? Object.fromEntries(E.map((e) => [e[2], [...pairs.values()].find((p) => p.gas === e[2])?.liq ?? liquidFor(e[2])])) : null;
+      nets.push({ layer, system, ...(liq ? { liq } : {}), color: [...colors].sort((p, q) => q[1] - p[1])[0][0], nodes, edges: E, risers: R, len, known, ...(edges.every((e) => e.guess) ? { guess: true } : {}) });
     }
   }
   if (near) {
@@ -617,6 +911,21 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
 }
 
 const round = (v) => Math.round(v * 1000) / 1000;
+
+/** 同じ中心の円を、1つにする(いちばん大きい半径)。 */
+function joinRounds(list) {
+  const grid = new Grid(200), out = [];
+  for (const c of list) {
+    const same = [...grid.find(c.x, c.y, 25)].find((q) => Math.hypot(q.x - c.x, q.y - c.y) < 25);
+    if (same) same.r = Math.max(same.r, c.r);
+    else {
+      const q = { ...c };
+      out.push(q);
+      grid.add(q, q.x, q.y, q.x, q.y);
+    }
+  }
+  return out;
+}
 
 /** 下流にする点から、つながりに沿って勾配(1/n)を付ける。戻り値: 節点ごとの、下流からの上がり(実寸mm)。 */
 export function slopeHeights(net, scale, at, ratio) {

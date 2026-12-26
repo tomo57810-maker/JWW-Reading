@@ -181,7 +181,7 @@
           <button class="tile" type="button" data-v3d-view="top" data-icon="top"><span>真上</span></button>
           <button class="tile" type="button" data-v3d-view="front" data-icon="front"><span>正面</span></button>
           <button class="tile" type="button" data-auto="wall" data-icon="wall" title="壁を自動で起こす"><span>壁</span></button>
-          <button class="tile" type="button" data-auto="pipe" data-icon="pipe" title="配管を自動で起こす"><span>配管</span></button>
+          <button class="tile" type="button" data-auto="pipe" data-icon="pipe" title="配管・ダクト・機器・器具を自動で起こす"><span>配管・機器</span></button>
           <label class="tile" data-icon="xray" title="壁を透明にして、向こう側を見る(透明の度合いも変えられます)"><input id="v3d-xray" type="checkbox"><span>壁を透明</span></label>
           <label id="v3d-ceil-row" hidden class="tile" data-icon="ceil"><input id="v3d-ceil" type="checkbox" checked><span>天井</span></label>
           <label class="tile" data-icon="plan"><input id="v3d-plan" type="checkbox" checked><span>図面</span></label>
@@ -193,7 +193,7 @@
         <div id="v3d-empty" class="v3d-empty" hidden>
           <p>図面から、3Dを起こします。</p>
           <button class="btn primary" type="button" data-auto="wall">壁を自動で起こす</button>
-          <button class="btn primary" type="button" data-auto="pipe">配管を自動で起こす</button>
+          <button class="btn primary" type="button" data-auto="pipe">配管・機器を自動で起こす</button>
           <button class="btn" type="button" data-tap="wall">壁を1枚ずつタップ</button>
           <button class="btn" type="button" data-tap="pipe">配管を1本ずつタップ</button>
         </div>
@@ -344,15 +344,17 @@
         <label class="opt"><input id="wa-col" type="checkbox" checked> 柱も起こす</label>
       </div>
       <div class="pair drop-here">
-        <button id="wa-other" type="button" class="btn">建築図をまとめて読む</button>
+        <button id="wa-other" type="button" class="btn">図面をまとめて読む</button>
         <label id="wa-other-row" class="opt" hidden><input id="wa-other-on" type="checkbox"> 使う</label>
-        <span class="note">建築図を、全部まとめて選ぶか、フォルダごとここへドラッグ。フォルダのパスの貼り付けでも読めます。使う図面は自動で選びます。</span>
+        <span class="note">建築図を、全部まとめて選ぶか、フォルダごとここへドラッグ。フォルダのパスの貼り付けでも読めます。使う図面は自動で選びます。設備図も入っていれば、配管・機器もいっしょに起こせます。</span>
         <div class="path-row">
           <textarea id="wa-path" class="search" rows="2" placeholder="フォルダのパスを貼り付け" aria-label="建築図のフォルダのパス" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></textarea>
           <button id="wa-path-go" type="button" class="btn">読む</button>
         </div>
       </div>
       <p id="wa-other-msg" class="note"></p>
+      <label id="wa-mep-row" class="opt" hidden><input id="wa-mep-on" type="checkbox"> 配管・ダクト・機器も起こす</label>
+      <p id="wa-mep-msg" class="note"></p>
       <details id="wa-more"><summary>壁のレイヤ(違うときだけ直す)</summary><div id="wa-layers" class="pick-list"></div></details>
       <div class="row">
         <button class="btn" value="cancel" formnovalidate>やめる</button>
@@ -375,16 +377,26 @@
     </form>
   </dialog>
 
+  <input id="pa-other-file" type="file" multiple accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
   <dialog id="pa" class="od">
     <form method="dialog" class="od-body">
-      <strong>配管を自動で起こす</strong>
+      <strong>配管・機器を自動で起こす</strong>
       <p id="pa-msg" class="note"></p>
       <div class="pair">
         <label class="opt"><input type="radio" name="pa-area" value="all" checked> 図面の全体</label>
         <label class="opt"><input type="radio" name="pa-area" value="screen"> 見えている範囲</label>
       </div>
       <label class="opt"><input id="pa-under" type="checkbox"> 床下の配管(外すと、天井の中の高さ)</label>
-      <p class="note">系統ごとの、管の中心の高さ(床=0)</p>
+      <div class="pair drop-here">
+        <button id="pa-other" type="button" class="btn">設備図をまとめて読む</button>
+        <span class="note">ダクトや給排水など、この図面にないものは、換気・衛生・消火・ガスの図面、機器表、凡例から足せます。まとめて選ぶか、フォルダごとここへドラッグ。使う図面は自動で選びます。</span>
+        <div class="path-row">
+          <textarea id="pa-path" class="search" rows="2" placeholder="フォルダのパスを貼り付け" aria-label="設備図のフォルダのパス" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></textarea>
+          <button id="pa-path-go" type="button" class="btn">読む</button>
+        </div>
+      </div>
+      <p id="pa-other-msg" class="note"></p>
+      <p class="note">起こすもの(数字は、管の中心の高さ。床=0)</p>
       <div id="pa-rows" class="pick-list"></div>
       <label class="opt">立管(丸の所)の先の高さ <input id="pa-top" class="search" type="number" inputmode="decimal" step="any" style="width:6em"> mm</label>
       <div class="row">

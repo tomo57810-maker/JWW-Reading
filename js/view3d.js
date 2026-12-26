@@ -12,11 +12,18 @@ const FITTING = {
   door: [[226, 214, 190], 0.6, 0], wood: [[186, 146, 100], 0.75, 0], sus: [[182, 188, 195], 0.32, 0.12], frame: [[204, 209, 215], 0.4, 0.08],
   panel: [[232, 235, 238], 0.6, 0], trim: [[222, 225, 228], 0.5, 0.04], hard: [[150, 156, 164], 0.28, 0.15], base: [[128, 118, 106], 0.85, 0],
 };
+// 機器・衛生器具・ダクトの色と質感
+const EQUIP = {
+  eqWhite: [[238, 240, 241], 0.5, 0], eqCeramic: [[250, 250, 248], 0.12, 0], eqSteel: [[176, 184, 192], 0.42, 0.2], eqDark: [[62, 68, 76], 0.7, 0], eqIvory: [[214, 208, 190], 0.55, 0], eqSus: [[190, 196, 203], 0.28, 0.25],
+  eqChrome: [[205, 211, 218], 0.12, 0.35], eqGlass: [[150, 205, 235], 0.1, 0], eqMirror: [[176, 206, 222], 0.05, 0.3], eqRed: [[206, 40, 34], 0.45, 0], eqBlue: [[40, 110, 200], 0.45, 0], eqYellow: [[232, 184, 30], 0.45, 0],
+};
+const isEquip = (kind) => Object.hasOwn(EQUIP, kind);
+const isPipe = (kind) => kind === "pipe" || kind === "duct";
+const ZINC = [196, 203, 210]; // 亜鉛鉄板のダクト。系統が分かるように、系統の色を混ぜる
 const isFitting = (kind) => Object.hasOwn(FITTING, kind) && kind !== "base";
 const isGlass = (kind) => kind === "glass" || kind === "frost";
 const CLEAR = 0.14; // 「この壁を透明に」にした部品の濃さ
 const isCeiling = (kind) => kind.startsWith("ceiling");
-const TUBE_SIDES = 14;
 const TAP_PX = 8; // 指がこれ以上動いたら、タップではなく、回す・動かす操作
 const MAX_TEXTURE = 4096;
 
@@ -24,10 +31,35 @@ function partColor(s) {
   if (s.mat === "glass") return GLASS;
   if (s.mat === "frost") return [214, 228, 236];
   if (Object.hasOwn(FITTING, s.mat ?? "")) return FITTING[s.mat][0];
+  if (isEquip(s.mat ?? "")) return EQUIP[s.mat][0];
+  if (s.mat === "duct") return aciToRgb(s.color, false).map((v, i) => Math.round(v * 0.42 + ZINC[i] * 0.58));
   if (s.mat && isCeiling(s.mat)) return CEILING;
   const aci = s.color;
   if (!Number.isInteger(aci) || aci === 7 || aci === 0) return s.kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
   return aciToRgb(aci, false);
+}
+
+/** 伸びていく、小数の列(部品が多くても、メモリーを使いすぎないように)。 */
+class Floats {
+  constructor() {
+    this.a = new Float32Array(4608);
+    this.length = 0;
+  }
+  add(...points) {
+    if (this.length + points.length * 3 > this.a.length) {
+      const b = new Float32Array(this.a.length * 2);
+      b.set(this.a);
+      this.a = b;
+    }
+    for (const p of points) {
+      this.a[this.length++] = p[0];
+      this.a[this.length++] = p[1];
+      this.a[this.length++] = p[2];
+    }
+  }
+  done() {
+    return this.a.slice(0, this.length);
+  }
 }
 
 export class View3D {
@@ -122,17 +154,17 @@ export class View3D {
         const hit = ray.intersectObject(p.mesh, false)[0];
         if (!hit) continue;
         // 壁を透かしているときは、配管を先に選ぶ
-        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0) + (p.clear ? 2e6 : 0) + (p.last ? 1e7 : 0);
+        const d = hit.distance + (this.xray && !isPipe(p.kind) && !isEquip(p.kind) ? 1e6 : 0) + (p.clear ? 2e6 : 0) + (p.last ? 1e7 : 0);
         if (!best || d < best.d) best = { d, id: p.idAt(hit.faceIndex), kind: p.kind, at: hit.point };
       }
       return best;
     };
     const center = cast(px, py);
-    if (center?.kind === "pipe") return { id: center.id, at: center.at };
+    if (center && isPipe(center.kind)) return { id: center.id, at: center.at };
     for (const r of [5, 10]) {
       for (let k = 0; k < 8; k++) {
         const near = cast(px + Math.cos((k * Math.PI) / 4) * r, py + Math.sin((k * Math.PI) / 4) * r);
-        if (near?.kind === "pipe" && (this.xray || !center || near.d < center.d + 0.5)) return { id: near.id, at: near.at };
+        if (near && isPipe(near.kind) && (this.xray || !center || near.d < center.d + 0.5)) return { id: near.id, at: near.at };
       }
     }
     return center ? { id: center.id, at: center.at } : null;
@@ -164,12 +196,11 @@ export class View3D {
     const T = this.T;
     this.#clear(this.partsGroup);
     this.pickables = [];
-    this.tris = new Map(); // 部品 → 三角形の座標(選んだ部品を光らせるため)
     const groups = new Map();
     const groupOf = (s) => {
       const rgb = partColor(s), kind = s.mat ?? s.kind;
       const k = `${rgb.join(",")}|${kind}|${s.clear ? 1 : 0}`;
-      if (!groups.has(k)) groups.set(k, { rgb, kind, one: Boolean(s.clear), pos: [], nor: [], starts: [], ids: [] });
+      if (!groups.has(k)) groups.set(k, { rgb, kind, one: Boolean(s.clear), pos: new Floats(), nor: new Floats(), starts: [], ids: [] });
       const g = groups.get(k);
       if (g.ids.at(-1) !== s.part) {
         g.starts.push(g.pos.length / 9);
@@ -178,10 +209,8 @@ export class View3D {
       return g;
     };
     const tri = (g, part, a, b, c, na, nb, nc) => {
-      g.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-      g.nor.push(na[0], na[1], na[2], nb[0], nb[1], nb[2], nc[0], nc[1], nc[2]);
-      if (!this.tris.has(part)) this.tris.set(part, []);
-      this.tris.get(part).push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      g.pos.add(a, b, c);
+      g.nor.add(na, nb, nc);
     };
     const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -197,7 +226,7 @@ export class View3D {
     }
     // 管: 中心線に沿って、輪を並べてつなぐ
     const tube = (s, pts, r, cap) => {
-      const g = groupOf(s);
+      const g = groupOf(s), TUBE_SIDES = r < 0.004 ? 4 : r < 0.016 ? 8 : r < 0.03 ? 10 : r > 0.09 ? 18 : 14;
       let u = unit(sub(pts[1], pts[0]));
       let side = unit(cross(u, Math.abs(u[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
       const rings = pts.map((p, i) => {
@@ -247,13 +276,14 @@ export class View3D {
     }
     for (const g of groups.values()) {
       const geo = new T.BufferGeometry();
-      geo.setAttribute("position", new T.Float32BufferAttribute(g.pos, 3));
-      geo.setAttribute("normal", new T.Float32BufferAttribute(g.nor, 3));
-      const clear = isGlass(g.kind), fit = FITTING[g.kind], flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
+      geo.setAttribute("position", new T.BufferAttribute(g.pos.done(), 3));
+      geo.setAttribute("normal", new T.BufferAttribute(g.nor.done(), 3));
+      const clear = isGlass(g.kind), fit = FITTING[g.kind] ?? EQUIP[g.kind] ?? (g.kind === "duct" ? [null, 0.38, 0.15] : null), glass = g.kind === "eqGlass", flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
       const mat = flat ? new T.MeshBasicMaterial({ color: low ? 0xdcd5c0 : 0xe9e6da, side: T.BackSide }) : g.kind === "ceilingStep" ? new T.MeshBasicMaterial({ color: 0xcfc7ae, side: T.DoubleSide }) : new T.MeshStandardMaterial({
         color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
-        roughness: g.kind === "pipe" ? 0.45 : fit ? fit[1] : clear ? 0.15 : 0.9, metalness: fit ? fit[2] : 0, transparent: clear, opacity: 1, depthWrite: !clear,
-        polygonOffset: g.kind !== "pipe", polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
+        ...(g.kind === "eqWhite" || g.kind === "eqCeramic" ? { emissive: 0xffffff, emissiveIntensity: 0.16 } : {}), // 天井の機器を下から見ても、白く見えるように
+        roughness: g.kind === "pipe" ? 0.45 : fit ? fit[1] : clear ? 0.15 : 0.9, metalness: fit ? fit[2] : 0, transparent: clear || glass, opacity: glass ? 0.32 : 1, depthWrite: !clear && !glass,
+        polygonOffset: !isPipe(g.kind), polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
       });
       const mesh = new T.Mesh(geo, mat);
       mesh.userData.kind = g.kind;
@@ -269,7 +299,7 @@ export class View3D {
       }
       const { starts, ids } = g;
       for (const m of top ? [mesh, top] : [mesh]) this.pickables.push({
-        mesh: m, kind: g.kind, clear: g.one, last: m === top, // 上から見た天井は、ほかに何もない所でだけ選ぶ
+        mesh: m, kind: g.kind, clear: g.one, starts, ids, last: m === top, // 上から見た天井は、ほかに何もない所でだけ選ぶ
         idAt(face) {
           let lo = 0, hi = starts.length - 1;
           while (lo < hi) {
@@ -284,7 +314,7 @@ export class View3D {
     // 輪郭線
     const boxes = [];
     for (const q of shapes.quads) if (q.outline && !q.clear) for (let i = 0; i < 4; i++) boxes.push([q.c[i], q.c[(i + 1) % 4]]);
-    for (const [kind, list, color] of [["edges", [...(shapes.lines ?? []), ...boxes], 0x4a5260], ["fitEdges", shapes.fitLines ?? [], 0x7d8490], ["clearEdges", shapes.clearLines ?? [], 0x4a5260]]) {
+    for (const [kind, list, color] of [["edges", [...(shapes.lines ?? []), ...boxes], 0x4a5260], ["fitEdges", shapes.fitLines ?? [], 0x7d8490], ["clearEdges", shapes.clearLines ?? [], 0x4a5260], ["equipEdges", shapes.equipLines ?? [], 0x8d949d]]) {
       if (!list.length) continue;
       const geo = new T.BufferGeometry(), pos = new Float32Array(list.length * 6);
       list.forEach(([a, b], i) => pos.set([a[0], a[1], a[2], b[0], b[1], b[2]], i * 6));
@@ -348,8 +378,12 @@ export class View3D {
     if (!this.T) return;
     this.#clear(this.markGroup);
     this.dirty = true;
-    const pos = id ? this.tris?.get(id) : null;
-    if (!pos) return;
+    // 選んだ部品の三角形を、まとめた形の中から集める
+    const pos = [];
+    if (id) for (const p of this.pickables) if (!p.last) for (const [i, k] of p.ids.entries()) if (k === id) {
+      for (const v of p.mesh.geometry.attributes.position.array.subarray(p.starts[i] * 9, i + 1 < p.starts.length ? p.starts[i + 1] * 9 : undefined)) pos.push(v);
+    }
+    if (!pos.length) return;
     const T = this.T, geo = new T.BufferGeometry();
     geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
     this.markGroup.add(new T.Mesh(geo, new T.MeshBasicMaterial({ color: 0xff8a00, transparent: true, opacity: 0.6, side: T.DoubleSide, depthTest: false })));

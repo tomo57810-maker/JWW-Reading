@@ -64,7 +64,7 @@ const MENUS = [
   ] },
   { label: "3D", items: [
     { label: "壁を自動で起こす", icon: "wall", target: '#v3d-bar [data-auto="wall"]' },
-    { label: "配管を自動で起こす", icon: "pipe", target: '#v3d-bar [data-auto="pipe"]' },
+    { label: "配管・機器を自動で起こす", icon: "pipe", target: '#v3d-bar [data-auto="pipe"]' },
     { label: "壁を1枚ずつ起こす", icon: "wall", target: tool("wall") },
     { label: "配管を1本ずつ起こす", icon: "pipe", target: tool("pipe") },
     "-",

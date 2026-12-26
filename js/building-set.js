@@ -17,7 +17,8 @@ export function floorsOf(text) {
     else for (const n of m[1].matchAll(/\d{1,2}/g)) out.add(Number(n[0]));
     if (/ピット/.test(m[1])) out.add(0);
   }
-  if (/塔屋|屋上/.test(s)) out.add(99);
+  for (const m of s.matchAll(/(\d{1,2})\s*階?\s*[~〜～・、,\-−]\s*R\s*階/g)) out.add(Number(m[1])); // 7~R階
+  if (/塔屋|屋上|(^|[^A-Z])R\s*階/.test(s)) out.add(99);
   return out;
 }
 
@@ -36,7 +37,7 @@ export function kindOf(name) {
   if (/建具詳細/.test(s)) return "sash";
   if (/矩計|断面図/.test(s)) return "section";
   if (/法規|仮設|求積|仕様書|仕上表|立面|位置図|配置図|外構|展開|部分詳細|リスト|共通事項|区分表|構造|伏図|軸組|防水/.test(s)) return null;
-  if (/空調|換気|衛生|給水|給湯|排水|電気|照明|電灯|消火|ガス|ダクト|配管|自動制御|弱電|防災/.test(s)) return null;
+  if (/空調|換気|衛生|給水|給湯|排水|電気|照明|電灯|消火|ガス|ダクト|配管|制御|計装|監視|冷蔵|弱電|防災|防火区画/.test(s)) return null;
   if (/平面詳細/.test(s)) return "detail";
   if (/平面図|キープラン/.test(s)) return "plan";
   return "unknown";

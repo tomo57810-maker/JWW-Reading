@@ -7,13 +7,16 @@
 //   壁(自動): 図面から読み取った壁の芯線(seg)と、扉・窓の開口(openings)。柱は、四角(poly)を、高さぶん立ち上げる。
 //   配管(網): 節点(nodes)と辺(edges: [節点, 節点, 口径A])。曲がりは、曲げた管(エルボ)でつなぐ。立管(risers)は、risersTo の高さまで。
 import { buildDoor, buildOpenFrame, buildScreen, buildWindow } from "./fittings3d.js";
-import { odOf } from "./pipe-recognize.js";
+import { buildEquip, equipName, EQUIP_TYPES } from "./equip3d.js";
+import { liquidFor, liquidOuter, odOf, outerOf } from "./pipe-systems.js";
 
 //   天井(自動): 部屋ごとの四角(rects: [[点×4], …])を、天井の高さ(z0)に置く。下がり天井(low)は、まわりの天井との段(steps: [[点, 点], …])を、top の高さまで立ち上げる。
 //   窓の形(openings の form): slide=引違い・swing=開き・fix=はめ殺し・louver=ガラリ。transom: 上の欄間 { h, bar: 下の枠の高さ, kind: glass・panel・louver }。
 //   扉・窓の細部(openings の fig: 姿図・hw: 金物と材質・leaves: 平面図の扉の向き・sash: 窓の納まり・side: 外の側・blind)は fittings3d.js が形にする。
 //   壁の細部: base=巾木の高さ、ext=建物の外になる側(1: 進む向きの左、-1: 右。巾木を付けない)。clear=この部品だけ透明にする。
-export const PART_KINDS = { wall: "壁・躯体", pipe: "配管", ceiling: "天井" };
+//   配管の網のうち、duct: true はダクト(口径=外径mm)、liq があるものは冷媒(ガス管と液管の2本)。risers の3つ目は、その立管だけの、先の高さ。
+//   機器・器具(equip): 種類(type)・場所(at)・向き(rot)・幅と奥行(w・d。実寸mm)から、equip3d.js が形を作る。
+export const PART_KINDS = { wall: "壁・躯体", pipe: "配管", ceiling: "天井", equip: "機器・器具" };
 const ARC_STEP_DEG = 10; // 円弧を、この角度ごとの直線に分ける
 
 export class PartStore {
@@ -118,12 +121,13 @@ const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFi
 const isNet = (p) =>
   Array.isArray(p.nodes) && p.nodes.length >= 2 && p.nodes.every((q) => nums(q, 2)) &&
   Array.isArray(p.edges) && p.edges.length >= 1 && p.edges.every((e) => nums(e, 3) && p.nodes[e[0]] && p.nodes[e[1]] && e[2] > 0) &&
-  Array.isArray(p.risers) && p.risers.every((r) => nums(r, 2) && p.nodes[r[0]]) && (p.dz === undefined || nums(p.dz, p.nodes.length));
+  Array.isArray(p.risers) && p.risers.every((r) => (nums(r, 2) || nums(r, 3)) && p.nodes[r[0]]) && (p.dz === undefined || nums(p.dz, p.nodes.length));
 const isPath = (path) => Array.isArray(path) && path.length >= 2 && path.every((q) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite));
 
 export function isValidPart(p) {
   return Boolean(
     p && typeof p.id === "string" && Object.hasOwn(PART_KINDS, p.kind) && Array.isArray(p.ids) && p.ids.every(Number.isInteger) &&
+      (p.kind !== "equip" || (EQUIP_TYPES.includes(p.type) && nums(p.at, 2) && Number.isFinite(p.rot) && p.w > 0 && p.d > 0)) &&
       (p.path === undefined || (p.kind === "wall" && isPath(p.path))) &&
       (p.seg === undefined || (p.kind === "wall" && nums(p.seg, 4) && p.thick > 0 && Array.isArray(p.openings) && p.openings.every((o) => o && Number.isFinite(o.a) && Number.isFinite(o.b) && (o.fig === undefined || (Array.isArray(o.fig?.panes) && Array.isArray(o.fig.leaves) && o.fig.w > 0 && o.fig.h > 0))))) &&
       (p.kind !== "ceiling" || (Array.isArray(p.rects) && p.rects.length > 0 && p.rects.every((q) => isPath(q) && q.length === 4) && (p.steps === undefined || (Array.isArray(p.steps) && p.steps.every((q) => isPath(q) && q.length === 2) && Number.isFinite(p.top))))) &&
@@ -169,11 +173,15 @@ export function segmentsOf(e) {
 export function buildScene(parts, entities, { scale = 100 } = {}) {
   const s = scale / 1000; // 用紙mm → 実寸m
   const P = (x, y, zmm) => [x * s, zmm / 1000, -y * s];
-  const out = { quads: [], cyls: [], spheres: [], tubes: [], lines: [], fitLines: [], clearLines: [], ceilLines: [] };
+  const out = { quads: [], cyls: [], spheres: [], tubes: [], lines: [], fitLines: [], clearLines: [], ceilLines: [], equipLines: [] };
   const solids = []; // 自動の壁・柱: 輪郭線を、互いに重なる所で切り取るため
   for (const part of parts) {
     const color = part.color ?? 7;
     const meta = { color, part: part.id, kind: part.kind, ...(part.clear ? { clear: true } : {}) };
+    if (part.kind === "equip") {
+      buildEquip(part, { P, out: { ...out, fitLines: out.equipLines }, meta, scale });
+      continue;
+    }
     const sources = part.ids.map((i) => entities[i]).filter(isPartSource);
     if (part.rects) {
       for (const q of part.rects) out.quads.push({ c: q.map(([x, y]) => P(x, y, part.z0)), ...meta, mat: part.low ? "ceilingLow" : "ceiling" });
@@ -476,15 +484,26 @@ const unit = (a) => {
 };
 const ELBOW_STEPS = 6;
 
-/** 配管の網: まっすぐな管と、曲がり(エルボ)・分かれ目(T字)。 */
+/** 配管の網。冷媒は、ガス管と液管の2本を並べる。 */
 function buildPipes(part, P, out, meta) {
+  if (part.duct) return buildNet(part, P, out, { ...meta, mat: "duct" }, (a) => outerOf(part, a));
+  buildNet(part, P, out, meta, (a) => outerOf(part, a));
+  if (part.sys !== "ref") return;
+  const liq = (a) => liquidOuter(part.liq?.[a] ?? liquidFor(a)), wide = Math.max(...part.edges.map((e) => outerOf(part, e[2]) + liq(e[2]))) / 2 + 4;
+  // どの向きの管でも、となりに並ぶように、ななめに少しずらす
+  const k = (wide * 1.12) / Math.SQRT2 / 1000;
+  buildNet(part, (x, y, z) => v3.add(P(x, y, z), [k, k, k]), out, meta, liq);
+}
+
+/** 管の網: まっすぐな管と、曲がり(エルボ)・分かれ目(T字)。od: 口径 → 外径(mm)。 */
+function buildNet(part, P, out, meta, od) {
   const pts = part.nodes.map(([x, y], i) => P(x, y, part.z0 + (part.dz?.[i] ?? 0)));
-  const segs = part.edges.map(([a, b, A]) => ({ a, b, r: odOf(A) / 2000 }));
-  for (const [n, A] of part.risers) {
-    const to = (part.risersTo ?? 100) - (part.z0 + (part.dz?.[n] ?? 0));
+  const segs = part.edges.map(([a, b, A]) => ({ a, b, r: od(A) / 2000 }));
+  for (const [n, A, own] of part.risers) {
+    const to = (own ?? part.risersTo ?? 100) - (part.z0 + (part.dz?.[n] ?? 0));
     if (Math.abs(to) < 30) continue;
     pts.push(v3.add(pts[n], [0, to / 1000, 0]));
-    segs.push({ a: n, b: pts.length - 1, r: odOf(A) / 2000 });
+    segs.push({ a: n, b: pts.length - 1, r: od(A) / 2000 });
   }
   const at = pts.map(() => []);
   segs.forEach((s) => {
@@ -498,9 +517,9 @@ function buildPipes(part, P, out, meta) {
     if (ends.length === 2 && ends[0].s.len > 0 && ends[1].s.len > 0) {
       const [p, q] = ends, u = away(p), w = away(q);
       const turn = Math.PI - Math.acos(Math.max(-1, Math.min(1, v3.dot(u, w)))); // 曲がる角度
-      const r = Math.max(p.s.r, q.s.r);
+      const r = Math.max(p.s.r, q.s.r), bend = part.duct ? 2 : 3; // 曲がりの半径(管の半径の何倍か)
       if (turn > 0.03 && turn < 2.8) {
-        const t = Math.min(r * 3 * Math.tan(turn / 2), p.s.len * 0.45, q.s.len * 0.45);
+        const t = Math.min(r * bend * Math.tan(turn / 2), p.s.len * 0.45, q.s.len * 0.45);
         p.s.cut[p.end] = t;
         q.s.cut[q.end] = t;
         const R = t / Math.tan(turn / 2);
@@ -512,7 +531,7 @@ function buildPipes(part, P, out, meta) {
           const f = k / ELBOW_STEPS, a = Math.sin((1 - f) * turn) / Math.sin(turn), b = Math.sin(f * turn) / Math.sin(turn);
           path.push(v3.add(center, [e0[0] * a + e1[0] * b, e0[1] * a + e1[1] * b, e0[2] * a + e1[2] * b]));
         }
-        out.tubes.push({ pts: path, r: r * 1.04, ...meta });
+        out.tubes.push({ pts: path, r: r * (part.duct ? 1 : 1.04), ...meta });
       } else if (Math.abs(p.s.r - q.s.r) < 1e-6) return;
       else out.spheres.push({ c: pts[n], r, ...meta });
     } else if (ends.length > 2) out.spheres.push({ c: pts[n], r: Math.max(...ends.map((e) => e.s.r)) * 1.12, ...meta });
@@ -527,18 +546,19 @@ function buildPipes(part, P, out, meta) {
 
 /** 部品が、いまの図形のどれにも対応しなくなったか(すべて消した、など)。 */
 export function isEmptyPart(part, entities) {
-  if (part.path || part.seg || part.poly || part.nodes || part.rects) return false;
+  if (part.path || part.seg || part.poly || part.nodes || part.rects || part.kind === "equip") return false;
   return !part.ids.some((i) => isPartSource(entities[i]));
 }
 
 /** 部品の説明(一覧に出す文)。 */
 export function describePart(part) {
+  if (part.kind === "equip") return `${part.label || equipName(part.type)}: 高さ${Math.round(part.z0)}mm・幅${Math.round(part.w)}mm・奥行${Math.round(part.d)}mm`;
   if (part.rects) return `${part.label || "天井"}: 高さ${part.z0}mm`;
   if (part.seg) return `${part.label || "壁"}: 下端${part.z0}mm・高さ${part.h}mm・厚み${Math.round(part.thick)}mm`;
   if (part.poly) return `${part.label || "柱"}: 下端${part.z0}mm・高さ${part.h}mm`;
   if (part.nodes) {
     const a = [...new Set(part.edges.map((e) => e[2]))].sort((p, q) => p - q);
-    return `${part.label || "配管"}: 中心高さ${part.z0}mm・口径${a.join("・")}A`;
+    return part.duct || part.sys === "ref" ? `${part.label}: 中心高さ${part.z0}mm・${part.duct ? "径" : "管の外径"}${a.join("・")}` : `${part.label || "配管"}: 中心高さ${part.z0}mm・口径${a.join("・")}A`;
   }
   const n = part.ids.length;
   if (part.path) return `${part.label || "壁"}: なぞって作成(${part.path.length}点${part.closed ? "・閉じる" : ""})、下端${part.z0}mm・高さ${part.h}mm・厚み${part.thick}mm`;

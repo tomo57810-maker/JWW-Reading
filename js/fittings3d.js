@@ -13,7 +13,7 @@ export const STD = {
 const GAP = 3; // 扉と枠のすき間
 
 /** 1つの開口の中で使う、箱・面・線を作る道具。mm で指定する。 */
-function tools({ at, P, out, meta, k }) {
+export function tools({ at, P, out, meta, k }) {
   const pt = (s, d, z) => P(...at(s * k, d * k), z);
   const quad = (c, mat) => out.quads.push({ c, ...meta, mat });
   const line = (a, b) => out.fitLines.push([pt(...a), pt(...b)]);

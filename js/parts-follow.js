@@ -10,12 +10,19 @@ const COVER = 0.4; // 部品の線の長さのうち、動かす線が重なっ�
 export const inverseXf = (xf) => ({ cx: xf.cx + xf.dx, cy: xf.cy + xf.dy, dx: -xf.dx, dy: -xf.dy, theta: -xf.theta, s: 1 / xf.s });
 
 /** 自分の座標を持つ部品か(図形の番号では、ついていかない部品)。 */
-const isFree = (p) => Boolean(p.seg || p.poly || p.nodes || p.path || p.rects);
+const isFree = (p) => Boolean(p.seg || p.poly || p.nodes || p.path || p.rects || p.at);
+
+/** 機器・器具の、平面図での四隅(用紙mm)。 */
+export function cornersOf(p, scale) {
+  const a = (p.rot * Math.PI) / 180, c = Math.cos(a) / scale, n = Math.sin(a) / scale;
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [(u * p.w) / 2, (v * p.d) / 2]).map(([s, d]) => [p.at[0] + c * s - n * d, p.at[1] + n * s + c * d]);
+}
 
 /** 部品のもとになった線(用紙mm)の候補: [[x1,y1,x2,y2], …] */
 function linesOf(p, scale) {
   const pairs = (pts, closed) => pts.slice(closed ? 0 : 1).map((q, i) => (closed ? [...pts[(i + pts.length - 1) % pts.length], ...q] : [...pts[i], ...q]));
   if (p.rects) return []; // 天井は、線から起こしたものではない(followers で、部屋の壁と一緒に動かす)
+  if (p.at) return pairs(cornersOf(p, scale), true);
   if (p.nodes) return p.edges.map(([a, b]) => [...p.nodes[a], ...p.nodes[b]]);
   if (p.poly) return pairs(p.poly, true);
   if (p.path) return pairs(p.path, p.closed);
@@ -67,10 +74,17 @@ export function followers(parts, entities, scale) {
     const total = lines.reduce((n, [a, b, c, d]) => n + Math.hypot(c - a, d - b), 0);
     return total > 0 && lines.reduce((n, q) => n + covered(q, grid), 0) >= COVER * total;
   }).map((p) => p.id));
-  // 天井は、まわりの壁の半分以上が動くとき、一緒に動かす
+  // 機器・器具: 曲線の記号は、四角の辺に線がないので、中の線が動くなら、一緒に動かす
+  for (const p of free) if (p.at && !moved.has(p.id)) {
+    const q = cornersOf(p, scale), xs = q.map((v) => v[0]), ys = q.map((v) => v[1]), b = [Math.min(...xs) - TOL, Math.min(...ys) - TOL, Math.max(...xs) + TOL, Math.max(...ys) + TOL];
+    let n = 0;
+    for (const e of grid.find(...b)) if (Math.min(e.x1, e.x2) >= b[0] && Math.max(e.x1, e.x2) <= b[2] && Math.min(e.y1, e.y2) >= b[1] && Math.max(e.y1, e.y2) <= b[3]) n += 1;
+    if (n >= 5) moved.add(p.id);
+  }
+  // 天井と、ほかの設備図から足した配管・機器(この図面には、もとの線がない)は、まわりの壁の半分以上が動くとき、一緒に動かす
   const mids = parts.filter((p) => p.seg).map((p) => ({ id: p.id, x: (p.seg[0] + p.seg[2]) / 2, y: (p.seg[1] + p.seg[3]) / 2 }));
-  for (const p of free) if (p.rects) {
-    const pts = p.rects.flat(), m = 500 / scale, xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+  for (const p of free) if (p.rects || (p.sheet && !moved.has(p.id))) {
+    const pts = p.rects?.flat() ?? p.nodes ?? [p.at], m = (p.rects ? 500 : 3000) / scale, xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
     const x0 = Math.min(...xs) - m, x1 = Math.max(...xs) + m, y0 = Math.min(...ys) - m, y1 = Math.max(...ys) + m;
     const near = mids.filter((q) => q.x > x0 && q.x < x1 && q.y > y0 && q.y < y1);
     if (near.length && near.filter((q) => moved.has(q.id)).length >= near.length / 2) moved.add(p.id);
@@ -94,6 +108,7 @@ export function movePart(p, xf) {
   for (const k of ["poly", "nodes", "path"]) if (p[k]) out[k] = p[k].map(pt);
   if (p.rects) out.rects = p.rects.map((q) => q.map(pt));
   if (p.steps) out.steps = p.steps.map((q) => q.map(pt));
+  if (p.at) Object.assign(out, { at: pt(p.at), rot: r6(p.rot + (xf.theta * 180) / Math.PI), w: r6(p.w * xf.s), d: r6(p.d * xf.s) });
   if (!p.nodes && p.thick > 0) out.thick = r6(p.thick * xf.s);
   return out;
 }

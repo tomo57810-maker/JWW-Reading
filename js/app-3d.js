@@ -6,7 +6,14 @@ import { buildSet, chooseFiles, commonHeights, describeNow, fitSet, readSheet, s
 import { loadModel, DRAWING_NAME_RE } from "./load-drawing.js";
 import { listDrawings, signIn, splitPaths } from "./explorer-link.js";
 import { remoteDrawing } from "./remote-drop.js";
-import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, odOf, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
+import { recognizePipes, findPipeLayers, isUnderFloor, slopeHeights, systemOf, PIPE_SYSTEMS, PIPE_OD } from "./pipe-recognize.js";
+import { outerOf } from "./pipe-systems.js";
+import { COPPER, readTexts } from "./mep-symbols.js";
+import { buildMep, EQUIP_GROUPS, groupOfEquip, mergeMep } from "./mep-build.js";
+import { chooseMep, mepKindOf, readMepPlan, readMepSheet, readMepText } from "./mep-set.js";
+import { placeEquip } from "./equip3d.js";
+import { equipName } from "./equip-catalog.js";
+import { cornersOf } from "./parts-follow.js";
 import { pickEntity } from "./edits.js";
 import { aciToCss } from "./aci.js";
 
@@ -17,6 +24,10 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 const SIZES = Object.keys(PIPE_OD).map(Number).filter((a) => a !== 30 && a !== 10);
+const DUCTS = [75, 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500, 600];
+/** 口径の選択肢と、書き方(ダクトは径、冷媒はガス管の外径)。 */
+const sizesOf = (p) => (p.duct ? DUCTS : p.sys === "ref" ? COPPER : SIZES);
+const sizeName = (p, a) => (p.duct ? `${a}φ` : p.sys === "ref" ? `φ${a}` : `${a}A`);
 
 /**
  * deps: viewer, parts(PartStore), getEdits(), getModel(), getScale(), prefs, flash(案内), wallParams(), setMode(mode), getMode(), undo()(直前の操作を取り消す)
@@ -75,20 +86,14 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   };
   const wallsOfAll = () => (cacheOf().walls ??= recognizeWalls(getEdits().entities, { scale: getScale(), isVisible, names: names() }));
 
-  /** 建物の範囲(読み取った壁を囲む四角に、3mの余裕)。壁が少なければ null。凡例などの配管を除くため。 */
-  function building() {
-    const w = wallsOfAll().walls;
-    if (w.length < 8) return null;
-    const m = 3000 / getScale(), xs = w.flatMap((q) => [q.x1, q.x2]), ys = w.flatMap((q) => [q.y1, q.y2]);
-    return { x0: Math.min(...xs) - m, x1: Math.max(...xs) + m, y0: Math.min(...ys) - m, y1: Math.max(...ys) + m };
-  }
+  // ほかの設備図から読み取ったもの(別の図面を開くと、忘れる)。books: 凡例・機器表、sheets: 平面図ごとの配管と機器
+  let mep = null;
+  /** 配管・ダクトと、機器・器具(この図面と、読み取った設備図を合わせたもの)。 */
   const pipesOfAll = () => {
-    const c = cacheOf();
-    if (c.pipes) return c.pipes;
-    const r = recognizePipes(getEdits().entities, { scale: getScale(), isVisible, names: names() });
-    const b = building();
-    if (b) r.nets = r.nets.filter((n) => n.nodes.some(([x, y]) => x > b.x0 && x < b.x1 && y > b.y0 && y < b.y1));
-    return (c.pipes = r);
+    const c = cacheOf(), key = mep?.id ?? 0;
+    if (c.pipes?.key === key) return c.pipes;
+    const own = readMepPlan({ entities: getEdits().entities, scale: getScale(), isVisible, names: names(), title: getFileName(), walls: wallsOfAll().walls, books: mep?.books ?? [] });
+    return (c.pipes = { key, sized: own.sized, ...mergeMep([own, ...(mep?.at === version ? mep.sheets : [])], getScale()) });
   };
 
   // ---- 壁 ----
@@ -119,6 +124,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     const row = $("wa-other-row"), on = $("wa-other-on"), msg = $("wa-other-msg");
     row.hidden = true;
     on.checked = false;
+    showMepLine();
     if (!set) return void msg.replaceChildren();
     const fit = fitNow(base), out = [], sill = fit.window?.sill ?? null;
     const res = buildSet(fit, base, getScale(), sill ?? num($("wa-sill"), WALL_DEFAULTS.sill));
@@ -139,6 +145,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     if (fit.lost.length) out.push(`部屋番号が合わず、使えなかった図面: ${fit.lost.length}枚`);
     if (set.failed.length) out.push(`読み取れなかった図面: ${set.failed.join("、")}`);
     const head = set.total > 1 ? `${set.total}枚のうち、関係する ${set.sheets.length}枚を使いました。` : "";
+    if (!set.sheets.length && mep?.at === version) return void msg.replaceChildren(); // 設備図だけを読んだとき
     msg.replaceChildren(head || (used ? "" : "使える内容が見つかりませんでした。同じ建物・同じ階の建築図を選んでください。"), el("ul", {}, ...out.map((t) => el("li", { textContent: t }))));
     if (!used) return;
     row.hidden = false;
@@ -164,7 +171,8 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     const at = version, stop = () => at !== version || mine !== reading;
     try {
       const base = wallsOfAll(), now = describeNow(getFileName(), nowTexts());
-      const { use } = chooseFiles(drawings, now), sheets = [], failed = [];
+      const equipment = drawings.filter((f) => mepKindOf(f.name)), arch = drawings.filter((f) => !equipment.includes(f));
+      const { use } = chooseFiles(arch, now), sheets = [], failed = [];
       for (const [i, { file, kind }] of use.entries()) {
         // 階高と窓の高さが、もう分かっていれば、残りの断面図・矩計図は読まない
         if (kind === "section" && sheets.some((s) => s.window) && sheets.some((s) => s.heights?.size)) continue;
@@ -173,15 +181,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
         msg.textContent = `読み取っています… ${i + 1}/${use.length}枚目「${file.name}」`;
         await new Promise((r) => setTimeout(r, 40));
         try {
-          let bytes;
-          try {
-            bytes = new Uint8Array(await file.arrayBuffer());
-          } catch (err) {
-            // エクスプローラーに届かない・期限切れ: 残りも同じなので、ここでやめて、わけを出す
-            if (file.remote) throw Object.assign(err, { stopAll: true });
-            throw err;
-          }
-          const { model } = await loadModel(file.name, bytes);
+          const model = await openSheet(file); // エクスプローラーに届かない・期限切れなら、残りも同じなので、ここでやめて、わけを出す
           if (stop()) return;
           const s = readSheet(file.name, model, kind, now);
           if (s) sheets.push(s);
@@ -191,10 +191,11 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
         }
         if (stop()) return;
       }
+      if (equipment.length && !(await readEquipment(equipment, now, (t) => (msg.textContent = t), stop))) return;
       msg.textContent = "位置を合わせています…";
       msg.scrollIntoView({ block: "nearest" });
       await new Promise((r) => setTimeout(r, 40));
-      set = { sheets, total: drawings.length, failed, now, at: -1, fit: null };
+      set = { sheets, total: arch.length, failed, now, at: -1, fit: null };
       showSet(base);
     } catch (err) {
       if (mine === reading) msg.textContent = `読み取れませんでした: ${err?.message ?? err}`;
@@ -202,6 +203,71 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       if (mine === reading) ok.disabled = false;
     }
   }
+  /** 1つの図面を取り寄せて開く。 */
+  async function openSheet(file) {
+    let bytes;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch (err) {
+      if (file.remote) throw Object.assign(err, { stopAll: true });
+      throw err;
+    }
+    return (await loadModel(file.name, bytes)).model;
+  }
+  /** 設備図(機器表・凡例・平面図)を読んで、mep に入れる。途中でやめたら false。 */
+  async function readEquipment(files, now, say, stop) {
+    const use = chooseMep(files, now, getFileName()), books = [], plans = [], sheets = [], failed = [];
+    for (const [i, { file, kind }] of use.entries()) {
+      for (const next of use.slice(i, i + 3)) next.file.prepare?.();
+      say(`設備図を読み取っています… ${i + 1}/${use.length}枚目「${file.name}」`);
+      await new Promise((r) => setTimeout(r, 40));
+      try {
+        const model = await openSheet(file);
+        if (stop()) return false;
+        // 平面図にも凡例があることがある。全部の凡例・機器表を先に集めてから、平面図の配管を読む
+        const book = readMepText(file.name, readTexts(model.entities, model.writeScale || 1));
+        if (kind === "plan") plans.push({ file, model: use.filter((u) => u.kind === "plan").length > 5 ? null : model, book });
+        else books.push(book);
+      } catch (err) {
+        if (err?.stopAll) throw err;
+        failed.push(file.name);
+      }
+      if (stop()) return false;
+    }
+    const base = wallsOfAll(), baseTexts = nowTexts(), all = [...books, ...plans.map((p) => p.book)];
+    for (const [i, p] of plans.entries()) {
+      say(`設備図を3Dにする準備をしています… ${i + 1}/${plans.length}枚目「${p.file.name}」`);
+      await new Promise((r) => setTimeout(r, 40));
+      try {
+        const model = p.model ?? (await openSheet(p.file)); // 枚数が多いときは、覚えておくと重くなるので、開き直す
+        if (stop()) return false;
+        sheets.push(readMepSheet(p.file.name, model, { base, scale: getScale(), baseTexts, books: all.filter((b) => b !== p.book) }));
+        p.model = null;
+      } catch (err) {
+        if (err?.stopAll) throw err;
+        failed.push(p.file.name);
+      }
+      if (stop()) return false;
+    }
+    mep = { id: ++mepNo, at: version, books: all, sheets: sheets.filter((s) => !s.lost), lost: sheets.filter((s) => s.lost).map((s) => s.name), failed, used: books.length + sheets.length };
+    return true;
+  }
+  let mepNo = 0;
+  /** 読んだ設備図の、まとめの文。 */
+  const mepText = () => {
+    if (mep?.at !== version) return "";
+    const l = [`設備図 ${mep.sheets.length}枚と、機器表・凡例など ${mep.used - mep.sheets.length - mep.lost.length}枚を使います。`];
+    if (mep.lost.length) l.push(`位置が合わず、使えなかった図面: ${mep.lost.join("、")}`);
+    if (mep.failed.length) l.push(`読み取れなかった図面: ${mep.failed.join("、")}`);
+    return l.join(" ");
+  };
+  function showMepLine() {
+    const on = mep?.at === version && mep.used > 0;
+    $("wa-mep-row").hidden = !on;
+    $("wa-mep-on").checked = on;
+    $("wa-mep-msg").textContent = on ? mepText() : "";
+  }
+
   /** エクスプローラーのログイン。やめたら null。 */
   function askLogin(user) {
     return new Promise((resolve) => {
@@ -251,41 +317,45 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     }
   }
   let pathBusy = false;
-  async function readPaths(text) {
-    const paths = splitPaths(text), msg = $("wa-other-msg");
+  /** id: "wa"(壁の画面)か "pa"(配管・機器の画面)。read: 集めた図面を読む関数。 */
+  async function readPaths(id, text, read) {
+    const paths = splitPaths(text), msg = $(`${id}-other-msg`), go = $(`${id}-path-go`), ok = $(id).querySelector(".primary");
     if (!paths.length) return void (msg.textContent = "フォルダのパスを貼り付けてから、「読む」を押してください。");
     if (pathBusy) return;
     pathBusy = true;
-    $("wa-path-go").disabled = true;
+    go.disabled = true;
     const at = version, mine = ++reading;
-    $("wa").querySelector(".primary").disabled = true;
+    ok.disabled = true;
     try {
       const list = await drawingsAt(paths, (t) => {
         if (mine !== reading) return;
         msg.textContent = t;
         msg.scrollIntoView({ block: "nearest" }); // 小さい画面では、欄の下に隠れるため
       });
-      if (mine !== reading || at !== version || !$("wa").open) return;
-      if (list) readSet(list);
+      if (mine !== reading || at !== version || !$(id).open) return;
+      if (list) read(list);
     } finally {
-      if (mine === reading) $("wa").querySelector(".primary").disabled = false; // readSet に進んだときは、そちらが戻す
+      if (mine === reading) ok.disabled = false; // read に進んだときは、そちらが戻す
       pathBusy = false;
-      $("wa-path-go").disabled = false;
+      go.disabled = false;
     }
   }
-  $("wa-path-go").addEventListener("click", () => readPaths($("wa-path").value));
-  $("wa-path").addEventListener("keydown", (ev) => {
-    if (ev.key !== "Enter" || ev.isComposing) return;
-    ev.preventDefault();
-    readPaths($("wa-path").value);
-  });
-  $("wa-path").addEventListener("paste", () => setTimeout(() => readPaths($("wa-path").value))); // 貼り付けたら、そのまま読む
-  $("wa-other").addEventListener("click", () => $("wa-other-file").click());
-  $("wa-other-file").addEventListener("change", (ev) => {
-    const files = [...ev.target.files];
-    ev.target.value = "";
-    if (files.length) readSet(files);
-  });
+  for (const [id, read] of [["wa", readSet], ["pa", (files) => readMepFiles(files)]]) {
+    const box = $(`${id}-path`), file = $(`${id}-other-file`);
+    $(`${id}-path-go`).addEventListener("click", () => readPaths(id, box.value, read));
+    box.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" || ev.isComposing) return;
+      ev.preventDefault();
+      readPaths(id, box.value, read);
+    });
+    box.addEventListener("paste", () => setTimeout(() => readPaths(id, box.value, read))); // 貼り付けたら、そのまま読む
+    $(`${id}-other`).addEventListener("click", () => file.click());
+    file.addEventListener("change", (ev) => {
+      const files = [...ev.target.files];
+      ev.target.value = "";
+      if (files.length) read(files);
+    });
+  }
 
   /** files: いっしょに読み取る建築図(画面にドラッグされたもの)。 */
   async function autoWalls(files = null) {
@@ -357,6 +427,10 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     ];
     // 前に自動で作った壁・柱は、置き換える(なぞった壁や、手で作った部品は残す)
     parts.addMany(made, { replace: (p) => p.auto && (p.kind === "wall" || p.kind === "ceiling") });
+    if (!$("wa-mep-row").hidden && $("wa-mep-on").checked) {
+      const all = await busy("配管・機器を起こしています…", pipesOfAll), rows = systemsOf(all.nets), under = isUnderFloor(getEdits().entities);
+      raiseMep(all, { zOf: (s) => pipePrefs(s, under).z, on: () => true, near, risersTo: Number(prefs.get("pa.top", "100")), known: rows });
+    }
     await setView("3d");
   }
 
@@ -407,65 +481,122 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   }
 
   // ---- 配管 ----
+  /** 起こしてある天井の、いちばん多い高さ。なければ 2700。 */
+  const usualCeiling = () => {
+    const n = new Map();
+    for (const p of parts.list) if (p.rects && !p.low) for (const q of p.rects) n.set(p.z0, (n.get(p.z0) ?? 0) + Math.abs((q[1][0] - q[0][0]) * (q[2][1] - q[1][1])));
+    return [...n].sort((p, q) => q[1] - p[1])[0]?.[0] ?? 2700;
+  };
+  /** その場所(実寸mm)の、起こしてある天井の高さ。 */
+  const ceilingAt = (x, y) => {
+    const k = getScale(), px = x / k, py = y / k;
+    let z = null;
+    for (const p of parts.list) if (p.rects && p.rects.some((q) => px >= Math.min(q[0][0], q[2][0]) && px <= Math.max(q[0][0], q[2][0]) && py >= Math.min(q[0][1], q[2][1]) && py <= Math.max(q[0][1], q[2][1]))) z = Math.min(z ?? Infinity, p.z0);
+    return z;
+  };
   const pipePrefs = (sys, under) => {
-    const base = { z: under ? sys.zu : sys.z, a: sys.a };
+    // 天井の中の管は、天井の高さに合わせて上げ下げする(はじめの値は、天井 2700 のときのもの)
+    const z = under ? sys.zu : sys.z, base = { z: z > 2000 ? z + usualCeiling() - 2700 : z, a: sys.a };
     try {
       return { ...base, ...JSON.parse(prefs.get(`pa.${sys.key}.${under ? "u" : "c"}`, "null")) };
     } catch {
       return base;
     }
   };
-  const pipePart = (net, { z, risersTo }) => ({
-    kind: "pipe", ids: [], nodes: net.nodes, edges: net.edges, risers: net.risers, z0: z, risersTo, dia: odOf(net.edges[0][2]),
-    color: net.color, sys: net.system.key, label: net.system.name, sized: net.known, auto: true,
-  });
-
-  async function autoPipes() {
-    if (!getEdits()) return;
-    const E = getEdits().entities;
-    const all = await busy("配管を読み取っています…", pipesOfAll);
-    const pa = { dlg: $("pa"), rows: $("pa-rows"), msg: $("pa-msg"), under: $("pa-under"), top: $("pa-top"), ok: $("pa-ok") };
+  const toParts = (nets, equips, zOf, risersTo) => buildMep({ nets, equips }, { scale: getScale(), zOf, ceilingAt, usual: usualCeiling(), risersTo });
+  /** 網を、系統ごとにまとめる(長い順)。 */
+  function systemsOf(nets) {
     const bySys = new Map();
-    for (const n of all.nets) {
-      const o = bySys.get(n.system.key) ?? { system: n.system, nets: [], len: 0, color: n.color };
+    for (const n of nets) {
+      const o = bySys.get(n.system.key) ?? { system: n.system, nets: [], len: 0, color: n.system.color ?? n.color };
       o.nets.push(n);
       o.len += n.len;
       bySys.set(n.system.key, o);
     }
-    const list = [...bySys.values()].sort((p, q) => q.len - p.len);
-    pa.msg.textContent = list.length
-      ? `配管 ${Math.round(list.reduce((n, o) => n + o.len, 0) / 1000)}m が見つかりました(口径の文字 ${all.sized}か所を読み取り)。`
-      : "配管のレイヤ(給水・排水など)が見つかりません。レイヤが非表示なら「レイヤ一覧」で表示してください。「タップ」なら、線を1本ずつ配管にできます。";
-    pa.ok.disabled = list.length === 0;
+    return [...bySys.values()].sort((p, q) => Boolean(p.system.duct) - Boolean(q.system.duct) || q.len - p.len);
+  }
+  /** 配管・ダクト・機器を部品にして、前に自動で起こしたものと置き換える。on(系統の key・機器の種類のまとまりの key): 起こすか。作った数を返す。 */
+  function raiseMep(all, { zOf, on, near, risersTo, known }) {
+    const b = screenBounds(), k = getScale(), hit = (x, y) => !near || (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
+    const nets = all.nets.filter((n) => on(n.system.key) && n.nodes.some(([x, y]) => hit(x, y))), equips = all.equips.filter((e) => hit(e.x / k, e.y / k));
+    const got = toParts(nets, equips, zOf, risersTo), made = [...got.pipes, ...got.equips.filter((p) => on(groupOfEquip(p.type).key))];
+    if (!made.length) return 0;
+    const seen = new Set(known.map((o) => o.system.key));
+    parts.addMany(made, { replace: (p) => p.auto && ((p.kind === "pipe" && (on(p.sys) || (!near && !seen.has(p.sys)))) || (p.kind === "equip" && on(groupOfEquip(p.type).key))) });
+    return made.length;
+  }
+
+  let refill = null; // 開いている画面の、一覧を作り直す
+  /** 「配管・機器を自動で起こす」の画面で、ほかの設備図を読む。 */
+  async function readMepFiles(files) {
+    const msg = $("pa-other-msg"), ok = $("pa-ok"), mine = ++reading, at = version, stop = () => at !== version || mine !== reading || !refill;
+    const drawings = files.filter((f) => DRAWING_NAME_RE.test(f.name)), use = chooseMep(drawings, describeNow(getFileName(), nowTexts()), getFileName());
+    if (!drawings.length) return void (msg.textContent = files.length ? `「${files[0].name}」は使えません。使えるのは .jww / .jwc / .dxf です。` : "ファイルを受け取れませんでした。");
+    if (!use.length) return void (msg.textContent = "使える設備図(空調・換気・衛生・消火・ガスの平面図、機器表、凡例)がありませんでした。建築図は「壁を自動で起こす」の画面で読めます。");
+    ok.disabled = true;
+    try {
+      if (!(await readEquipment(drawings, describeNow(getFileName(), nowTexts()), (t) => (msg.textContent = t), stop))) return;
+      msg.textContent = "まとめています…";
+      await new Promise((r) => setTimeout(r, 40));
+      refill?.();
+    } catch (err) {
+      if (mine === reading) msg.textContent = `読み取れませんでした: ${err?.message ?? err}`;
+    } finally {
+      if (mine === reading) ok.disabled = !$("pa-rows").children.length;
+    }
+  }
+
+  /** files: いっしょに読み取る設備図(画面にドラッグされたもの)。 */
+  async function autoPipes(files = null) {
+    if (!getEdits()) return;
+    const E = getEdits().entities;
+    let all = await busy("配管・機器を読み取っています…", pipesOfAll), list = [], groups = [];
+    const pa = { dlg: $("pa"), rows: $("pa-rows"), msg: $("pa-msg"), under: $("pa-under"), top: $("pa-top"), ok: $("pa-ok") };
     pa.under.checked = isUnderFloor(E);
     pa.top.value = prefs.get("pa.top", "100");
     const fill = () => {
+      list = systemsOf(all.nets);
+      groups = EQUIP_GROUPS.map((g) => ({ ...g, n: all.equips.filter((e) => g.types.includes(e.type)).length })).filter((g) => g.n);
+      const m = (l) => Math.round(l.reduce((n, o) => n + o.len, 0) / 1000), pipes = list.filter((o) => !o.system.duct), ducts = list.filter((o) => o.system.duct), n = groups.reduce((q, g) => q + g.n, 0);
+      const found = [pipes.length ? `配管 ${m(pipes)}m` : "", ducts.length ? `ダクト ${m(ducts)}m` : "", n ? `機器・器具 ${n}個` : ""].filter(Boolean);
+      pa.msg.textContent = found.length ? `${found.join("・")} が見つかりました。` : "配管・機器が見つかりません。レイヤが非表示なら「レイヤ一覧」で表示してください。「タップ」なら、線を1本ずつ配管にできます。";
+      $("pa-other-msg").textContent = mepText();
+      pa.ok.disabled = !found.length;
+      const kinds = groups.map((g) => {
+        const on = el("input", { type: "checkbox", checked: true });
+        return Object.assign(el("label", { className: "opt pa-row" }, on, el("span", { className: "grow", textContent: g.name }), el("span", { className: "lcount", textContent: `${g.n}個` })), { group: g, on });
+      });
       pa.rows.replaceChildren(...list.map((o) => {
         const d = pipePrefs(o.system, pa.under.checked);
         const on = el("input", { type: "checkbox", checked: true }), z = el("input", { type: "number", step: "any", value: d.z, inputMode: "decimal", ariaLabel: `${o.system.name}の高さ(mm)` });
         const chip = el("i", { className: "chip" });
         chip.style.background = aciToCss(o.color, false);
         const row = el("label", { className: "opt pa-row" }, on, chip, el("span", { className: "grow", textContent: o.system.name }), el("span", { className: "lcount", textContent: `${Math.round(o.len / 1000)}m` }), z, "mm");
-        Object.assign(row, { sys: o, on, z });
+        Object.assign(row, { sys: o, on, z, was: d.z });
         return row;
-      }));
+      }), ...kinds);
     };
     fill();
     pa.under.onchange = fill;
-    if (!(await openDialog(pa.dlg))) return;
-    const near = pa.dlg.querySelector("input[name=pa-area]:checked").value === "screen", b = screenBounds();
-    const risersTo = num(pa.top, 100);
+    refill = () => {
+      all = pipesOfAll();
+      fill();
+    };
+    if (files) readMepFiles(files);
+    const go = await openDialog(pa.dlg);
+    refill = null;
+    if (!go) return;
+    const near = pa.dlg.querySelector("input[name=pa-area]:checked").value === "screen", risersTo = num(pa.top, 100);
     prefs.set("pa.top", String(risersTo));
-    const made = [], used = new Set();
+    const zs = new Map(), used = new Set();
     for (const row of pa.rows.children) {
-      if (!row.on.checked) continue;
-      const z = num(row.z, pipePrefs(row.sys.system, pa.under.checked).z);
-      prefs.set(`pa.${row.sys.system.key}.${pa.under.checked ? "u" : "c"}`, JSON.stringify({ z }));
-      used.add(row.sys.system.key);
-      for (const n of row.sys.nets) if (!near || n.nodes.some(([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) made.push(pipePart(n, { z, risersTo }));
+      if (row.on.checked) used.add(row.group?.key ?? row.sys.system.key);
+      if (!row.sys) continue;
+      const key = row.sys.system.key, z = num(row.z, row.was);
+      zs.set(key, z);
+      if (z !== row.was) prefs.set(`pa.${key}.${pa.under.checked ? "u" : "c"}`, JSON.stringify({ z })); // 直した高さだけ、覚えておく
     }
-    if (!made.length) return flash("3Dにする配管がありません(見えている範囲に配管がないか、印が付いていません)");
-    parts.addMany(made, { replace: (p) => p.auto && p.kind === "pipe" && used.has(p.sys) });
+    if (!raiseMep(all, { zOf: (s) => zs.get(s.key), on: (k) => used.has(k), near, risersTo, known: list })) return flash("3Dにするものがありません(見えている範囲にないか、印が付いていません)");
     if (!v3.xray.checked) {
       v3.xray.checked = true; // 壁の向こうの配管が見えるように
       applyClear();
@@ -481,7 +612,12 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       return Math.hypot(x1 + (x2 - x1) * t - x, y1 + (y2 - y1) * t - y);
     }));
     const E = getEdits().entities;
-    const all = cacheOf().pipes ?? (await busy("配管を読み取っています…", pipesOfAll));
+    const all = cacheOf().pipes ?? (await busy("配管・機器を読み取っています…", pipesOfAll)), k = getScale();
+    // 機器・器具の上をタップ: その機器を起こす。もう起こしてあれば、外す
+    const near = all.nets.some((n) => dist(n) <= tol * 0.6), on = parts.list.filter((p) => p.at && inPoly(cornersOf(p, k), x, y)).sort((p, q) => p.w * p.d - q.w * q.d)[0];
+    if (on && !near) return void parts.remove(on.id);
+    const eq = near ? null : all.equips.filter((e) => inPoly(cornersOf({ at: [e.x / k, e.y / k], rot: e.rot, w: e.w, d: e.d }, k), x, y)).sort((p, q) => p.w * p.d - q.w * q.d)[0];
+    if (eq) return void parts.addMany(toParts([], [eq], () => 0, 100).equips);
     const had = parts.list.filter((p) => p.nodes).map((p) => ({ p, d: dist(p) })).filter((q) => q.d <= tol).sort((p, q) => p.d - q.d)[0];
     let net = all.nets.map((n) => ({ n, d: dist(n) })).filter((q) => q.d <= tol).sort((p, q) => p.d - q.d)[0];
     if (had && (!net || had.d <= net.d + 0.01)) {
@@ -500,7 +636,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     }
     if (!net) return flash("ここには、配管の線が見つかりません。配管の線の上をタップしてください");
     const under = isUnderFloor(E), z = $("p-z").value === "" ? pipePrefs(net.n.system, under).z : num($("p-z"), 2700);
-    parts.add(pipePart(net.n, { z, risersTo: Number(prefs.get("pa.top", "100")) }));
+    parts.addMany(toParts([net.n], all.equips, () => z, Number(prefs.get("pa.top", "100"))).pipes);
   }
 
   // ---- 2D・3D の切り替え ----
@@ -626,7 +762,15 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     const me = (q) => q.id === p.id;
     const set = (patch) => parts.update(me, patch);
     const rows = [el("strong", { textContent: p.label || (p.kind === "pipe" ? "配管" : "壁") })];
-    if (p.kind === "ceiling") rows.push(field("天井の高さ", p.z0, (v) => set({ z0: v })));
+    if (p.kind === "equip") {
+      const kinds = el("select", { ariaLabel: "種類" });
+      for (const g of EQUIP_GROUPS) for (const t of g.types) kinds.append(el("option", { value: t, textContent: equipName(t), selected: t === p.type }));
+      kinds.addEventListener("change", () => set({ h: undefined, base: undefined, ...placeEquip({ type: kinds.value, w: p.w, d: p.d }, { ceiling: ceilingAt(p.at[0] * getScale(), p.at[1] * getScale()) ?? usualCeiling(), duct: usualCeiling() + 250 }), type: kinds.value, label: `${equipName(kinds.value)}${p.key ? ` ${p.key}` : ""}` }));
+      rows.push(el("label", {}, "種類", kinds), field("高さ", p.z0, (v) => set({ z0: v })), field("幅", p.w, (v) => v > 0 && set({ w: v })), field("奥行", p.d, (v) => v > 0 && set({ d: v })));
+      rows.push(button("90°回す", () => set({ rot: (p.rot + 90) % 360 })));
+      const g = groupOfEquip(p.type);
+      rows.push(button("同じ種類を全部この高さに", () => parts.update((q) => q.kind === "equip" && groupOfEquip(q.type) === g, { z0: p.z0 })));
+    } else if (p.kind === "ceiling") rows.push(field("天井の高さ", p.z0, (v) => set({ z0: v })));
     else if (p.kind === "wall") {
       rows.push(field("高さ", p.h ?? 2700, (v) => v > 0 && set({ h: v })), field("下端", p.z0, (v) => set({ z0: v })));
       if (p.thick > 0) rows.push(field("厚み", Math.round(p.thick), (v) => v > 0 && set({ thick: v })));
@@ -652,12 +796,12 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       if (p.nodes) {
         const now = [...new Set(p.edges.map((e) => e[2]))];
         const sel = el("select", { ariaLabel: "口径" });
-        if (now.length > 1) sel.append(el("option", { value: "", textContent: `${[...now].sort((a, b) => a - b).join("・")}A` }));
-        for (const a of SIZES) sel.append(el("option", { value: String(a), textContent: `${a}A` }));
+        if (now.length > 1) sel.append(el("option", { value: "", textContent: [...now].sort((a, b) => a - b).map((a) => sizeName(p, a)).join("・") }));
+        for (const a of [...new Set([...sizesOf(p), ...now])].sort((q, r) => q - r)) sel.append(el("option", { value: String(a), textContent: sizeName(p, a) }));
         sel.value = now.length > 1 ? "" : String(now[0]);
         sel.addEventListener("change", () => {
           const a = Number(sel.value);
-          if (a > 0) set({ edges: p.edges.map(([i, j]) => [i, j, a]), risers: p.risers.map(([i]) => [i, a]), sized: true });
+          if (a > 0) set({ edges: p.edges.map(([i, j]) => [i, j, a]), risers: p.risers.map(([i, , to]) => (to === undefined ? [i, a] : [i, a, to])), sized: true });
         });
         rows.push(el("label", {}, "口径", sel));
         if (p.risers.length) rows.push(field("立管の先", p.risersTo ?? 100, (v) => set({ risersTo: v })));
@@ -684,7 +828,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   function renderList() {
     const groups = new Map();
     for (const p of parts.list) {
-      const key = p.auto ? (p.nodes ? `配管・${p.label}` : p.rects ? (p.low ? "下がり天井" : "天井") : p.poly ? "柱" : "壁") : p.id;
+      const key = p.auto ? (p.nodes ? (p.duct ? p.label : `配管・${p.label}`) : p.at ? groupOfEquip(p.type).name : p.rects ? (p.low ? "下がり天井" : "天井") : p.poly ? "柱" : "壁") : p.id;
       const g = groups.get(key) ?? { name: p.auto ? key : describePart(p), items: [] };
       g.items.push(p);
       groups.set(key, g);
@@ -751,10 +895,16 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
         ctx.stroke();
       } else if (p.nodes) {
         ctx.strokeStyle = aciToCss(p.color, false);
-        ctx.lineWidth = Math.max(5, (odOf(p.edges[0][2]) / scale) * v.s);
+        ctx.lineWidth = Math.max(5, (outerOf(p, p.edges[0][2]) / scale) * v.s);
         ctx.beginPath();
         for (const [a, b] of p.edges) poly([p.nodes[a], p.nodes[b]]);
         ctx.stroke();
+      } else if (p.at) {
+        ctx.fillStyle = "#c026d3";
+        ctx.beginPath();
+        poly(cornersOf(p, scale));
+        ctx.closePath();
+        ctx.fill();
       }
     }
     ctx.restore();
@@ -862,7 +1012,12 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     tapPipe,
     /** 建築図がドラッグされた: 「壁を自動で起こす」の画面で読み取る(開いていなければ開く)。 */
     drawingsAt,
-    addWallsFrom: (files) => ($("wa").open ? readSet(files) : autoWalls(files)),
+    /** 設備図だけなら「配管・機器」、建築図があれば「壁」の画面で読む。 */
+    addWallsFrom: (files) => {
+      if ($("wa").open) return readSet(files);
+      if ($("pa").open) return readMepFiles(files);
+      return files.every((f) => mepKindOf(f.name)) ? autoPipes(files) : autoWalls(files);
+    },
     readWalls: () => wallsOfAll().walls,
     drawOver2d,
     view3d: () => view3d, // 検証用
@@ -877,6 +1032,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     /** 別の図面を開いたとき。 */
     reset() {
       set = null;
+      mep = null;
       version += 1;
       stale = true;
       selected = null;

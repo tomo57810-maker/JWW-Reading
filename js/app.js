@@ -256,7 +256,7 @@ els.theme.addEventListener("click", () => {
 // ---- ドラッグ&ドロップ: 画面のどこにドロップしても開く(ブラウザが、ファイルを直接開いてしまうのを防ぐ) ----
 // ファイルそのもの、または、別の窓のエクスプローラーが渡すファイルのアドレス(text/uri-list)
 const hasFiles = (ev) => {
-  if ([...(ev.dataTransfer?.types ?? [])].includes("Files") || $("wa").open) return (ev.dataTransfer?.types?.length ?? 0) > 0; // ファイルは、入力欄の上でも受け取る(ブラウザが開いてしまうのを防ぐ)
+  if ([...(ev.dataTransfer?.types ?? [])].includes("Files") || $("wa").open || $("pa").open) return (ev.dataTransfer?.types?.length ?? 0) > 0; // ファイルは、入力欄の上でも受け取る(ブラウザが開いてしまうのを防ぐ)
   if (ev.target instanceof Element && ev.target.closest("input, textarea, [contenteditable]")) return false; // 入力欄への文字のドロップは、入力欄に任せる
   return (ev.dataTransfer?.types?.length ?? 0) > 0;
 };
@@ -270,7 +270,7 @@ window.addEventListener("dragenter", (ev) => {
   ev.preventDefault();
   dragDepth += 1;
   els.stage.classList.add("drag");
-  $("wa").classList.add("drag");
+  for (const id of ["wa", "pa"]) $(id).classList.add("drag");
   if (dragDepth === 1) setStatus(`ドラッグを検知しました(形式: ${[...ev.dataTransfer.types].join(", ")})`);
 });
 window.addEventListener("dragover", (ev) => {
@@ -283,17 +283,17 @@ window.addEventListener("dragleave", (ev) => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (dragDepth === 0) {
     els.stage.classList.remove("drag");
-    $("wa").classList.remove("drag");
+    for (const id of ["wa", "pa"]) $(id).classList.remove("drag");
   }
 });
 window.addEventListener("drop", (ev) => {
   dragDepth = 0;
   els.stage.classList.remove("drag");
-  $("wa").classList.remove("drag");
+  for (const id of ["wa", "pa"]) $(id).classList.remove("drag");
   if (!hasFiles(ev)) return; // ファイルでないもの(文字・リンクなど)は、ここでは扱わない
   ev.preventDefault();
-  const toWalls = $("wa").open; // 「壁を自動で起こす」の画面では、建築図として受け取る
-  const say = (t) => (toWalls ? ($("wa-other-msg").textContent = t) : setStatus(t));
+  const toWalls = $("wa").open || $("pa").open; // 「壁を自動で起こす」「配管・機器を自動で起こす」の画面では、3Dに使う図面として受け取る
+  const say = (t) => (toWalls ? ($($("pa").open ? "pa-other-msg" : "wa-other-msg").textContent = t) : setStatus(t));
   if (!toWalls && document.querySelector("dialog[open]")) return; // 開いているダイアログの操作中は、図面を切り替えない
   const folders = [...(ev.dataTransfer.items ?? [])].map((i) => i.webkitGetAsEntry?.()).filter((e) => e?.isDirectory);
   const files = [...(ev.dataTransfer.files ?? [])].filter((f) => !folders.some((d) => d.name === f.name));
@@ -417,9 +417,9 @@ async function handleIncoming(files, pos) {
   if (drawings.length >= 2) {
     const r = await askChoice({
       title: `${drawings.length}個の図面が渡されました`,
-      note: `${state.model ? "建築図の一式なら、いまの図面の3Dに、足りない壁・天井・扉や窓の高さを反映できます。" : ""}順にPDFにするか、先頭の1つだけを図面として開くこともできます。PDFには、注釈・図形の編集は含まれません。`,
+      note: `${state.model ? "建築図・設備図の一式なら、いまの図面の3Dに、足りない壁・天井・建具や、配管・ダクト・機器・器具を足せます。" : ""}順にPDFにするか、先頭の1つだけを図面として開くこともできます。PDFには、注釈・図形の編集は含まれません。`,
       one: true,
-      buttons: [...(state.model ? [{ label: "建築図として3Dに使う", value: "walls" }] : []), { label: "順にPDFにする", value: "pdf", primary: true }, { label: "先頭の1つを図面として開く", value: "open" }, { label: "やめる", value: null }],
+      buttons: [...(state.model ? [{ label: "いまの図面の3Dに使う", value: "walls" }] : []), { label: "順にPDFにする", value: "pdf", primary: true }, { label: "先頭の1つを図面として開く", value: "open" }, { label: "やめる", value: null }],
     });
     if (r.value === "pdf") toolkit.batchPdf(drawings, { onePdf: r.one, report: setStatus });
     else if (r.value === "walls") toolkit.three.addWallsFrom(drawings);
@@ -441,7 +441,7 @@ async function handleIncoming(files, pos) {
     title: `「${f.name}」をどうしますか`,
     note: `いま開いている図面「${state.fileName}」があります。別の図面として開くと、いまの図面は閉じます(保存していない作業は、「下書き」として残ります)。図形として取り込むと、いまの図面に、この中の図形が入ります(いまの書込レイヤ「${writeLayerName()}」に入り、選んだ状態になります。入れ先を変えるときは、レイヤの一覧で、レイヤの「書込」を押してから、もう一度ドラッグしてください)。`,
     factor: true,
-    buttons: [{ label: "図形として取り込む", value: "figure", primary: true }, { label: "建築図として3Dに使う", value: "walls" }, { label: "図面として開く", value: "open" }, { label: "やめる", value: null }],
+    buttons: [{ label: "図形として取り込む", value: "figure", primary: true }, { label: "いまの図面の3Dに使う", value: "walls" }, { label: "図面として開く", value: "open" }, { label: "やめる", value: null }],
   });
   if (r.value === "open") {
     openFile(f);
