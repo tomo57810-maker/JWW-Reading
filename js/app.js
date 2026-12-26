@@ -9,8 +9,11 @@ import { CLIENT_ID, EXPLORER_HOSTS } from "./config.js";
 import { countDragged, describePayload, fetchDrawing, pickDrawingUrl, pickDrawingUrls, remoteDrawing } from "./remote-drop.js";
 import { setupTools } from "./app-tools.js";
 import { setupShell } from "./ui-shell.js";
+import { setupBackGuard } from "./back-guard.js";
 import { LocalAnnotationStorage, fingerprintOf, storageKey } from "./annotations.js";
 import { FileLibrary } from "./library.js";
+
+setupBackGuard(() => document.body.dataset.menu && document.dispatchEvent(new Event("pointerdown"))); // 携帯の「戻る」で閉じない(開いているメニューだけ閉じる)
 
 const $ = (id) => document.getElementById(id);
 const els = {
