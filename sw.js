@@ -1,5 +1,5 @@
 // Service Worker: ①オフラインでも開けるよう画面部品を保存 ②他のアプリ(OneDriveなど)から「共有」されたJWWを受け取る。
-const CACHE = "jww-reading-v45";
+const CACHE = "jww-reading-v46";
 const SHARED_CACHE = "jww-reading-shared";
 const SHARE_PATH = "./share-target";
 const SHARED_KEY = new URL("./__shared__", self.registration.scope).href;
@@ -36,6 +36,10 @@ const SHELL = [
   "./js/figure-import.js",
   "./js/batch-pdf.js",
   "./js/layer-bar.js",
+  "./js/icons.js",
+  "./js/ui-shell.js",
+  "./js/line-tools.js",
+  "./js/line-commands.js",
   "./js/parts3d.js",
   "./js/wall-detect.js",
   "./js/wall-recognize.js",

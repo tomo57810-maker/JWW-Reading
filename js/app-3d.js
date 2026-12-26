@@ -526,10 +526,12 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   }
 
   let switching = 0;
+  let cameFrom = null; // 2Dで見ていた場所(3Dのカメラを置いたら、消す)
   async function setView(next) {
     if (!getEdits() && next !== "2d") return;
     const me = ++switching;
-    const prev = view, from = prev === "2d" ? planCenter() : null;
+    const prev = view;
+    if (prev === "2d") cameFrom = planCenter(); // 準備中にもう一度切り替えても、見る場所を忘れないように、置くまで持っておく
     view = next;
     v3.work.dataset.view = next;
     document.body.dataset.view = next;
@@ -554,6 +556,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     try {
       view3d ??= new View3D(v3.canvas);
       view3d.onPick = onPick;
+      view3d.setSpeed(speedNow());
       await view3d.init();
       if (me !== switching) return;
       view3d.xray = v3.xray.checked;
@@ -561,7 +564,9 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       view3d.resize();
       if (stale || !view3d.pickables.length) rebuild();
       showInfo();
-      if (prev === "2d") {
+      const from = cameFrom;
+      cameFrom = null;
+      if (from) {
         // 2Dで見ていた場所を、真上から見た所から、斜めへ傾ける。図面の外まで見えているときは、部品の全体に合わせる
         const b = view3d.bounds;
         const off = b && (from.x < b.x0 - 5 || from.x > b.x1 + 5 || from.z < b.z0 - 5 || from.z > b.z1 + 5);
@@ -746,6 +751,36 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     ctx.restore();
   }
 
+  // ---- 操作の速さ(1〜10。標準は、回す4・動かす5・拡大縮小5) ----
+  const SPEEDS = [["rotate", $("v3d-rot"), 4, 10], ["pan", $("v3d-pan"), 5, 5], ["zoom", $("v3d-zoom"), 5, 5]]; // 名前・つまみ・標準・倍率1になる目盛り
+  const speedNow = () => Object.fromEntries(SPEEDS.map(([name, input, , unit]) => [name, Number(input.value) / unit]));
+  const applySpeed = () => {
+    for (const [, input] of SPEEDS) input.nextElementSibling.textContent = input.value;
+    view3d?.setSpeed(speedNow());
+  };
+  for (const [name, input, std] of SPEEDS) {
+    input.value = prefs.get(`v3d.${name}`, String(std));
+    input.addEventListener("input", () => {
+      prefs.set(`v3d.${name}`, input.value);
+      applySpeed();
+    });
+  }
+  applySpeed();
+  const speedBtn = $("v3d-speed-btn");
+  const showSpeed = (on) => {
+    $("v3d-speed").hidden = !on;
+    speedBtn.setAttribute("aria-pressed", String(on));
+  };
+  speedBtn.addEventListener("click", () => showSpeed($("v3d-speed").hidden));
+  $("v3d-speed-close").addEventListener("click", () => showSpeed(false));
+  $("v3d-speed-reset").addEventListener("click", () => {
+    for (const [name, input, std] of SPEEDS) {
+      input.value = String(std);
+      prefs.set(`v3d.${name}`, String(std));
+    }
+    applySpeed();
+  });
+
   // ---- ボタン ----
   for (const b of document.querySelectorAll("[data-view-btn]")) b.addEventListener("click", () => b.dataset.viewBtn !== view && setView(b.dataset.viewBtn));
   for (const b of document.querySelectorAll("[data-auto]")) b.addEventListener("click", () => (b.dataset.auto === "wall" ? autoWalls() : autoPipes()));
@@ -768,6 +803,11 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   return {
     refresh,
     setView,
+    /** 速さの調節を開く(2Dなら、3Dにしてから)。 */
+    async openSpeed() {
+      if (view === "2d") await setView("3d");
+      showSpeed(true);
+    },
     tapWall,
     tapPipe,
     /** 建築図がドラッグされた: 「壁を自動で起こす」の画面で読み取る(開いていなければ開く)。 */
@@ -775,6 +815,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     addWallsFrom: (files) => ($("wa").open ? readSet(files) : autoWalls(files)),
     readWalls: () => wallsOfAll().walls,
     drawOver2d,
+    view3d: () => view3d, // 検証用
     get view() {
       return view;
     },

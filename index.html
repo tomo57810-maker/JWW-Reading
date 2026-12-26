@@ -12,119 +12,182 @@
   <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/controls/OrbitControls.js":"./vendor/OrbitControls.js"}}</script>
 </head>
 <body>
+  <!-- 1段目: メニュー(狭い画面は ☰)・図面の名前・保存・2D/3D -->
   <header class="bar">
-    <label class="btn primary" for="file">開く</label>
-    <input id="file" type="file" accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
+    <button id="menu-btn" class="btn icon-only narrow-menu" type="button" data-icon="menu" aria-label="メニュー"></button>
+    <nav id="menubar" class="menubar" aria-label="メニュー"></nav>
     <span id="name" class="name">図面が開かれていません</span>
-    <button id="recent-btn" class="btn" type="button">最近</button>
-    <button id="od-btn" class="btn" type="button">OneDrive</button>
-    <button id="fit" class="btn" type="button" disabled title="図面の全体を表示">全体</button>
-    <button id="layers-btn" class="btn" type="button" disabled title="レイヤ名の一覧">レイヤ一覧</button>
+    <button id="t-export" class="btn wide-only" type="button" disabled data-icon="export" title="PDF・DXFに書き出す"><span>書き出し</span></button>
+    <button id="t-save" class="btn" type="button" disabled data-icon="save" title="保存(Ctrl+S)"><span>保存</span></button>
     <span class="seg" role="group" aria-label="2D・3Dの切り替え">
       <button class="btn" type="button" data-view-btn="2d" aria-pressed="true" disabled>2D</button>
       <button class="btn" type="button" data-view-btn="3d" aria-pressed="false" disabled>3D</button>
       <button class="btn seg-wide" type="button" data-view-btn="split" aria-pressed="false" disabled title="2Dと3Dを並べて表示">並べる</button>
     </span>
-    <button id="theme" class="btn" type="button" aria-label="背景色を切り替え">白/黒</button>
+    <input id="file" type="file" accept=".jww,.jwc,.dxf,application/octet-stream" hidden>
+    <button id="layers-btn" type="button" disabled hidden></button>
+    <button id="theme" type="button" hidden></button>
   </header>
 
-  <!-- コントロールバー(Jw_cadと同じく、いまのコマンドの選択肢と案内) -->
+  <!-- 2段目: コントロールバー(Jw_cadと同じく、いまのコマンドの選択肢) -->
   <div id="ctrl" class="ctrl" hidden>
-    <div id="opts" class="tool-row" hidden>
-      <span id="m-opts" class="tool-row" role="group" aria-label="測定の種類" hidden>
-        <button class="btn small" type="button" data-tool="dim" aria-pressed="false">寸法</button>
-        <button class="btn small" type="button" data-tool="area" aria-pressed="false">面積</button>
-        <button class="btn small" type="button" data-tool="route" aria-pressed="false">ルート</button>
+    <span id="cmd" class="cmd"></span>
+    <button id="t-fixpos" class="btn small primary" type="button" hidden title="3Dの壁と図面の位置を合わせる">⚠ 壁とのズレを直す</button>
+    <button id="t-confirm" class="btn small primary" type="button" hidden>選択確定</button>
+    <button id="t-done" class="btn small primary" type="button" hidden>完了</button>
+    <span id="z-opts" class="tool-row" role="group" aria-label="表示の大きさ">
+      <button id="z-in" class="btn small" type="button" data-icon="zoomin" title="拡大 [PageUp]"><span>拡大</span></button>
+      <button id="z-out" class="btn small" type="button" data-icon="zoomout" title="縮小 [PageDown]"><span>縮小</span></button>
+      <button id="z-back" class="btn small" type="button" data-icon="back" title="前の表示に戻す(前倍率)"><span>前の表示</span></button>
+    </span>
+    <span id="l-opts" class="tool-row nums" role="group" aria-label="線の設定" hidden>
+      <label><input id="l-ortho" type="checkbox"> 水平・垂直</label>
+      <label>傾き<input id="l-angle" type="number" inputmode="decimal" step="any" placeholder="自由" aria-label="線の傾き(度)">°</label>
+      <label>寸法<input id="l-len" type="number" inputmode="decimal" step="any" min="0" placeholder="自由" aria-label="線の長さ(実寸mm)">mm</label>
+    </span>
+    <span id="r-opts" class="tool-row nums" role="group" aria-label="矩形の設定" hidden>
+      <label>寸法 横<input id="r-w" type="number" inputmode="decimal" step="any" min="0" placeholder="自由" aria-label="矩形の横(実寸mm)"></label>
+      <label>縦<input id="r-h" type="number" inputmode="decimal" step="any" min="0" placeholder="横と同じ" aria-label="矩形の縦(実寸mm)">mm</label>
+    </span>
+    <span id="c-opts" class="tool-row nums" role="group" aria-label="円の設定" hidden>
+      <label>半径<input id="c-r" type="number" inputmode="decimal" step="any" min="0" placeholder="自由" aria-label="円の半径(実寸mm)">mm</label>
+    </span>
+    <span id="o-opts" class="tool-row nums" role="group" aria-label="複線の設定" hidden>
+      <label>間隔<input id="o-d" type="number" inputmode="decimal" step="any" min="0" value="100" aria-label="複線の間隔(実寸mm)">mm</label>
+      <button id="o-both" class="btn small" type="button" title="選んだ線の両側に引く">両側に引く</button>
+      <button id="o-again" class="btn small" type="button" title="直前の複線から、同じ間隔でもう1本">連続</button>
+    </span>
+    <span id="k-opts" class="tool-row" role="group" aria-label="コーナーの設定" hidden>
+      <button id="k-split" class="btn small" type="button" aria-pressed="false" title="線を、指示した位置で2つに切る(右クリックでも切れる)">線を切断</button>
+    </span>
+    <span id="e-opts" class="tool-row" role="group" aria-label="伸縮の設定" hidden>
+      <button id="e-base" class="btn small" type="button" aria-pressed="false" title="ほかの線を、この線までそろえて伸縮する">基準線にする</button>
+    </span>
+    <span id="w-opts" class="tool-row nums" role="group" aria-label="壁の設定" hidden>
+      <button class="btn small primary" type="button" data-auto="wall">自動</button>
+      <button class="btn small" type="button" data-wall-how="tap" aria-pressed="true">タップ</button>
+      <button class="btn small" type="button" data-wall-how="trace" aria-pressed="false">なぞる</button>
+      <label>高さ<input id="w-h" type="number" inputmode="decimal" step="any" value="2700" aria-label="壁の高さ(mm)"></label>
+      <span id="w-trace" class="tool-row" hidden>
+      <label>厚み<input id="w-t" type="number" inputmode="decimal" step="any" value="150" aria-label="壁の厚み(mm)"></label>
+      <label>線の<select id="w-a" aria-label="なぞる線の位置"><option value="center">中心</option><option value="left">左側</option><option value="right">右側</option></select></label>
       </span>
-      <span id="w-opts" class="tool-row wall-opts" role="group" aria-label="壁の設定" hidden>
-        <button class="btn small primary" type="button" data-auto="wall">自動</button>
-        <button class="btn small" type="button" data-wall-how="tap" aria-pressed="true">タップ</button>
-        <button class="btn small" type="button" data-wall-how="trace" aria-pressed="false">なぞる</button>
-        <label>高さ<input id="w-h" type="number" inputmode="decimal" step="any" value="2700" aria-label="壁の高さ(mm)"></label>
-        <span id="w-trace" class="tool-row" hidden>
-        <label>厚み<input id="w-t" type="number" inputmode="decimal" step="any" value="150" aria-label="壁の厚み(mm)"></label>
-        <label>線の<select id="w-a" aria-label="なぞる線の位置"><option value="center">中心</option><option value="left">左側</option><option value="right">右側</option></select></label>
-        </span>
-        <label>下端<input id="w-z" type="number" inputmode="decimal" step="any" value="0" aria-label="壁の下端の高さ(mm)"></label>
-      </span>
-      <span id="p-opts" class="tool-row wall-opts" role="group" aria-label="配管の設定" hidden>
-        <button class="btn small primary" type="button" data-auto="pipe">自動</button>
-        <label>中心の高さ<input id="p-z" type="number" inputmode="decimal" step="any" placeholder="系統ごと" aria-label="配管の中心の高さ(mm)。空なら系統ごとの高さ"></label>
-      </span>
-      <span id="s-opts" class="tool-row" role="group" aria-label="図形の種類" hidden></span>
-      <span id="a-opts" class="tool-row" role="group" aria-label="属性" hidden>
-        <button id="t-pick" class="btn small" type="button" aria-pressed="false">属性取得</button>
-        <i id="attr-chip" class="chip" aria-hidden="true"></i>
-        <span id="attr-info" class="hint"></span>
-        <button id="t-attr-reset" class="btn small" type="button">既定に戻す</button>
-      </span>
-    </div>
-    <div class="tool-row">
-      <button id="t-fixpos" class="btn small primary" type="button" hidden title="3Dの壁と図面の位置を合わせる">⚠ 壁とのズレを直す</button>
-      <span id="tool-hint" class="hint"></span>
-      <button id="t-shape-num" class="btn small" type="button" hidden>数値</button>
-      <button id="t-add" class="btn small" type="button" aria-pressed="false" hidden>追加選択</button>
-      <button id="t-color" class="btn small" type="button" hidden title="線・文字の色を確かめる・変える">色</button>
-      <button id="t-autowall" class="btn small" type="button" hidden>壁を自動選択</button>
-      <button id="t-base" class="btn small" type="button" hidden>基点移動</button>
-      <button id="t-stretch" class="btn small" type="button" hidden>伸縮</button>
-      <button id="t-num" class="btn small" type="button" hidden>数値</button>
-      <button id="t-rl" class="btn small" type="button" hidden>↺90°</button>
-      <button id="t-rr" class="btn small" type="button" hidden>↻90°</button>
-      <button id="t-big" class="btn small" type="button" hidden>×1.25</button>
-      <button id="t-small" class="btn small" type="button" hidden>×0.8</button>
-      <button id="t-3d" class="btn small" type="button" hidden>3D化</button>
-      <button id="t-copy" class="btn small" type="button" hidden>複写</button>
-      <button id="t-edit" class="btn small" type="button" hidden>書き換え</button>
-      <button id="t-del" class="btn small" type="button" hidden>消去</button>
-      <button id="t-done" class="btn small" type="button" hidden>完了</button>
-      <button id="t-cancel" class="btn small" type="button" hidden>取消</button>
-    </div>
+      <label>下端<input id="w-z" type="number" inputmode="decimal" step="any" value="0" aria-label="壁の下端の高さ(mm)"></label>
+    </span>
+    <span id="p-opts" class="tool-row nums" role="group" aria-label="配管の設定" hidden>
+      <button class="btn small primary" type="button" data-auto="pipe">自動</button>
+      <label>中心の高さ<input id="p-z" type="number" inputmode="decimal" step="any" placeholder="系統ごと" aria-label="配管の中心の高さ(mm)。空なら系統ごとの高さ"></label>
+    </span>
+    <button id="t-shape-num" class="btn small" type="button" hidden>横・縦を数値で</button>
+    <button id="t-base" class="btn small" type="button" hidden>移動</button>
+    <button id="t-copy" class="btn small" type="button" hidden>複写</button>
+    <button id="t-del" class="btn small" type="button" hidden>消去</button>
+    <button id="t-num" class="btn small" type="button" hidden>数値で決める</button>
+    <button id="t-edit" class="btn small" type="button" hidden>書き換え</button>
+    <button id="t-add" class="btn small" type="button" aria-pressed="false" hidden title="選んだものを残して、足す・外す">追加選択</button>
+    <button id="t-rl" class="btn small" type="button" hidden title="左に90°回す">↺90°</button>
+    <button id="t-rr" class="btn small" type="button" hidden title="右に90°回す">↻90°</button>
+    <button id="t-big" class="btn small" type="button" hidden title="1.25倍にする">×1.25</button>
+    <button id="t-small" class="btn small" type="button" hidden title="0.8倍にする">×0.8</button>
+    <button id="t-stretch" class="btn small" type="button" hidden title="囲んだ側だけを動かして、寸法を変える(Jw_cadのパラメトリック変形)">パラメ変形</button>
+    <button id="t-color" class="btn small" type="button" hidden title="線・文字の色を確かめる・変える">色</button>
+    <button id="t-3d" class="btn small" type="button" hidden>3D化</button>
+    <button id="t-autowall" class="btn small" type="button" hidden>壁を自動選択</button>
+    <span id="a-opts" class="tool-row" role="group" aria-label="線・文字の属性" hidden>
+      <button id="t-pick" class="btn small" type="button" aria-pressed="false" title="図面の線や文字と、同じ色・線種にする">属性取得</button>
+      <i id="attr-chip" class="chip" aria-hidden="true"></i>
+      <span id="attr-info" class="hint"></span>
+      <button id="t-attr-reset" class="btn small" type="button">既定に戻す</button>
+    </span>
+    <button id="t-cancel" class="btn small" type="button" hidden>取消</button>
   </div>
 
   <div class="work">
-    <!-- 左のツールバー(Jw_cadのコマンド名) -->
+    <!-- 左のツールバー(Jw_cadのコマンド名)。携帯では、下に、分類ごとに出す -->
     <nav id="tools" class="tools" aria-label="コマンド" hidden>
-      <div class="tb-sec">作図</div>
-      <button class="tool" type="button" data-tool="line" aria-pressed="false" title="線(2点を指示)">／ 線</button>
-      <button class="tool" type="button" data-tool="rect" aria-pressed="false" title="矩形(対角の2点)">□ 矩形</button>
-      <button class="tool" type="button" data-tool="circle" aria-pressed="false" title="円(中心と円周上の点)">○ 円</button>
-      <button class="tool" type="button" data-tool="arrow" aria-pressed="false" title="矢印(根元と先端)">→ 矢印</button>
-      <button class="tool" type="button" data-tool="ctext" aria-pressed="false" title="文字を書き込む">A 文字</button>
-      <div class="tb-sec">編集</div>
-      <button class="tool" type="button" data-tool="select" aria-pressed="false" title="範囲選択(囲む・タップ)→ 移動・複写・消去・回転など">⬚ 範囲</button>
-      <button class="tool" type="button" data-tool="erase" aria-pressed="false" title="消去(図形を指示して消す)">✕ 消去</button>
-      <button id="t-lock" class="tool" type="button" aria-pressed="false" title="図面が動かないように固定する(もう一度押すと外れる)">🔓 固定</button>
-      <button id="t-undo" class="tool" type="button" title="戻る(Esc / Ctrl+Z)">↶ 戻る</button>
-      <div class="tb-sec">表示・測定</div>
-      <button class="tool" type="button" data-tool="move" aria-pressed="true" title="画面を動かす(指1本でスクロール)">✋ 画面</button>
-      <button class="tool" type="button" data-group="measure" aria-pressed="false" title="測定(寸法・面積・ルート)">⟷ 測定</button>
-      <div class="tb-sec">注釈・3D</div>
-      <button class="tool" type="button" data-tool="mark" aria-pressed="false" title="基準点">⊕ 基準点</button>
-      <button class="tool" type="button" data-tool="pen" aria-pressed="false" title="赤ペン">✎ 赤ペン</button>
-      <button class="tool" type="button" data-tool="text" aria-pressed="false" title="コメント(図面とは別の書き込み)">💬 コメント</button>
-      <button class="tool" type="button" data-tool="wall" aria-pressed="false" title="壁を3Dにする(自動・タップ・なぞる)">▦ 壁3D</button>
-      <button class="tool" type="button" data-tool="pipe" aria-pressed="false" title="配管を3Dにする(自動・タップ)">◎ 配管3D</button>
+      <div class="tb-fix">
+          <button class="tool" type="button" data-tool="move" data-icon="hand" aria-pressed="true" title="画面を動かす(指1本でスクロール)"><span>画面</span></button>
+          <button id="t-undo" class="tool" type="button" data-icon="undo" title="戻る(Esc / Ctrl+Z)"><span>戻る</span></button>
+        <span class="tb-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="draw">作図</button>
+          <button type="button" role="tab" data-tab="edit">編集</button>
+          <button type="button" role="tab" data-tab="measure">測る</button>
+          <button type="button" role="tab" data-tab="note">書込</button>
+          <button type="button" role="tab" data-tab="three">3D</button>
+        </span>
+      </div>
+      <section data-sec="draw">
+        <h3>作図</h3>
+        <div class="tb-grid">
+          <button class="tool" type="button" data-tool="line" data-icon="line" aria-pressed="false" title="線(始点 → 終点) [H]"><span>線</span></button>
+          <button class="tool" type="button" data-tool="rect" data-icon="rect" aria-pressed="false" title="矩形(対角の2点) [B]"><span>矩形</span></button>
+          <button class="tool" type="button" data-tool="circle" data-icon="circle" aria-pressed="false" title="円(中心 → 円周上の点) [E]"><span>円</span></button>
+          <button class="tool" type="button" data-tool="arrow" data-icon="arrow" aria-pressed="false" title="矢印(根元 → 先端)"><span>矢印</span></button>
+          <button class="tool" type="button" data-tool="ctext" data-icon="text" aria-pressed="false" title="文字を書く [A]"><span>文字</span></button>
+        </div>
+      </section>
+      <section data-sec="edit">
+        <h3>編集</h3>
+        <div class="tb-grid">
+          <button class="tool" type="button" data-tool="select" data-icon="range" aria-pressed="false" title="範囲選択(囲む・押して選ぶ) [Y]"><span>範囲</span></button>
+          <button class="tool" type="button" data-cmd="move" data-icon="move" aria-pressed="false" title="移動(選ぶ → 選択確定 → 基点 → 移動先) [M]"><span>移動</span></button>
+          <button class="tool" type="button" data-cmd="copy" data-icon="copy" aria-pressed="false" title="複写(選ぶ → 選択確定 → 基点 → 複写先) [C]"><span>複写</span></button>
+          <button class="tool" type="button" data-tool="erase" data-icon="erase" aria-pressed="false" title="消去(押した図形を消す) [D]"><span>消去</span></button>
+          <button class="tool" type="button" data-tool="offset" data-icon="offset" aria-pressed="false" title="複線(平行な線を、間隔を決めて引く) [F]"><span>複線</span></button>
+          <button class="tool" type="button" data-tool="corner" data-icon="corner" aria-pressed="false" title="コーナー(2本の線を、角でつなぐ) [V]"><span>コーナー</span></button>
+          <button class="tool" type="button" data-tool="trim" data-icon="trim" aria-pressed="false" title="伸縮(線を伸ばす・縮める) [T]"><span>伸縮</span></button>
+        </div>
+      </section>
+      <section data-sec="measure">
+        <h3>測る</h3>
+        <div class="tb-grid">
+          <button class="tool" type="button" data-tool="dim" data-icon="dim" aria-pressed="false" title="2点の間を測る [S]"><span>寸法</span></button>
+          <button class="tool" type="button" data-tool="area" data-icon="area" aria-pressed="false" title="囲んだ所の面積"><span>面積</span></button>
+          <button class="tool" type="button" data-tool="route" data-icon="route" aria-pressed="false" title="折れ線の長さ"><span>ルート</span></button>
+        </div>
+      </section>
+      <section data-sec="note">
+        <h3>書き込み</h3>
+        <div class="tb-grid">
+          <button class="tool" type="button" data-tool="mark" data-icon="mark" aria-pressed="false" title="基準点(距離を決めて打つ)"><span>基準点</span></button>
+          <button class="tool" type="button" data-tool="pen" data-icon="pen" aria-pressed="false" title="なぞって書く"><span>赤ペン</span></button>
+          <button class="tool" type="button" data-tool="text" data-icon="comment" aria-pressed="false" title="コメント(図面とは別の書き込み)"><span>コメント</span></button>
+        </div>
+      </section>
+      <section data-sec="three">
+        <h3>3D</h3>
+        <div class="tb-grid">
+          <button class="tool" type="button" data-tool="wall" data-icon="wall" aria-pressed="false" title="壁を3Dにする(自動・タップ・なぞる)"><span>壁3D</span></button>
+          <button class="tool" type="button" data-tool="pipe" data-icon="pipe" aria-pressed="false" title="配管を3Dにする(自動・タップ)"><span>配管3D</span></button>
+          <button id="t-lock" class="tool" type="button" data-icon="lock" aria-pressed="false" title="もとの図面が動かないように固定する(もう一度押すと外れる)"><span>固定</span></button>
+        </div>
+      </section>
     </nav>
 
     <main class="stage" id="stage">
       <canvas id="canvas" aria-label="図面表示"></canvas>
       <div id="empty" class="empty">
-        <p>JWW・DXFファイルをここ(画面のどこでも)にドラッグするか、<br>左上の「開く」から選んでください。</p>
-        <p class="note">図面はこの端末の中だけで処理され、外部には送信されません。</p>
+        <div class="start">
+          <p>図面を開いてください</p>
+          <label class="btn primary" for="file" data-icon="open"><span>図面を開く</span></label>
+          <button id="recent-btn" class="btn" type="button" data-icon="recent"><span>最近の図面</span></button>
+          <button id="od-btn" class="btn" type="button" data-icon="cloud"><span>OneDriveから開く</span></button>
+          <p class="note">パソコンでは、ここへドラッグしても開きます。開けるのは、JWW・JWC・DXFです。図面は、この端末の中だけで処理します。</p>
+        </div>
       </div>
       <section id="v3d" class="v3d" hidden aria-label="3D表示">
-        <div class="v3d-bar">
-          <button class="btn small" type="button" data-v3d-view="iso">斜め</button>
-          <button class="btn small" type="button" data-v3d-view="top">真上</button>
-          <button class="btn small" type="button" data-v3d-view="front">正面</button>
-          <button class="btn small" type="button" data-auto="wall">壁を起こす</button>
-          <button class="btn small" type="button" data-auto="pipe">配管を起こす</button>
-          <label class="opt"><input id="v3d-xray" type="checkbox"> 壁を透かす</label>
-          <label id="v3d-ceil-row" class="opt" hidden><input id="v3d-ceil" type="checkbox" checked> 天井</label>
-          <label class="opt"><input id="v3d-plan" type="checkbox" checked> 図面</label>
-          <button id="v3d-undo" class="btn small" type="button" title="直前の操作を取り消す">↶ 戻る</button>
-          <button id="v3d-list-btn" class="btn small" type="button" aria-pressed="false">部品</button>
+        <div id="v3d-bar" class="v3d-bar">
+          <button class="tile" type="button" data-v3d-view="iso" data-icon="iso"><span>斜め</span></button>
+          <button class="tile" type="button" data-v3d-view="top" data-icon="top"><span>真上</span></button>
+          <button class="tile" type="button" data-v3d-view="front" data-icon="front"><span>正面</span></button>
+          <button class="tile" type="button" data-auto="wall" data-icon="wall" title="壁を自動で起こす"><span>壁</span></button>
+          <button class="tile" type="button" data-auto="pipe" data-icon="pipe" title="配管を自動で起こす"><span>配管</span></button>
+          <label class="tile" data-icon="xray"><input id="v3d-xray" type="checkbox"><span>透かす</span></label>
+          <label id="v3d-ceil-row" hidden class="tile" data-icon="ceil"><input id="v3d-ceil" type="checkbox" checked><span>天井</span></label>
+          <label class="tile" data-icon="plan"><input id="v3d-plan" type="checkbox" checked><span>図面</span></label>
+          <button class="tile" type="button" id="v3d-speed-btn" aria-pressed="false" data-icon="speed" title="回す・動かす・拡大縮小の速さ"><span>速さ</span></button>
+          <button class="tile" type="button" id="v3d-list-btn" aria-pressed="false" data-icon="parts"><span>部品</span></button>
+          <button class="tile" type="button" id="v3d-undo" data-icon="undo" title="直前の操作を取り消す"><span>戻る</span></button>
         </div>
         <div class="v3d-stage"><canvas id="v3d-canvas"></canvas></div>
         <div id="v3d-empty" class="v3d-empty" hidden>
@@ -135,6 +198,12 @@
           <button class="btn" type="button" data-tap="pipe">配管を1本ずつタップ</button>
         </div>
         <div id="v3d-edit" class="v3d-edit wall-opts" hidden></div>
+        <div id="v3d-speed" class="v3d-speed" hidden>
+          <label><span>回す</span><input id="v3d-rot" type="range" min="1" max="10" step="1"><output></output></label>
+          <label><span>動かす</span><input id="v3d-pan" type="range" min="1" max="10" step="1"><output></output></label>
+          <label><span>拡大・縮小</span><input id="v3d-zoom" type="range" min="1" max="10" step="1"><output></output></label>
+          <div class="row"><button id="v3d-speed-reset" class="btn small" type="button">標準に戻す</button><button id="v3d-speed-close" class="btn small primary" type="button">閉じる</button></div>
+        </div>
         <div id="v3d-list" class="v3d-list" hidden>
           <ul id="v3d-parts" class="od-list"></ul>
         </div>
@@ -152,15 +221,19 @@
     <button id="update-btn" class="btn small" type="button">更新する</button>
   </div>
 
-  <!-- ステータスバー(Jw_cadと同じく、下に、案内・書込レイヤ・縮尺) -->
+  <!-- ステータスバー(Jw_cadと同じく、左に指示、右に縮尺・書込レイヤ・倍率)。携帯では、指示だけ図面の上に出す -->
   <footer class="statusbar">
-    <span id="status" class="msg" role="status"></span>
+    <div id="guide" class="guide">
+      <span id="tool-hint" class="guide-main"></span>
+      <span id="tool-how" class="guide-how"></span>
+      <span id="status" class="msg" role="status"></span>
+    </div>
     <span id="sb-tools" class="sb-tools" hidden>
       <button id="lbar-toggle" class="btn small sb-only-narrow" type="button" aria-pressed="false" title="レイヤのボタンを出す/隠す">レイヤ</button>
       <button id="wl-chip" class="btn small" type="button" title="書込レイヤ(押すと、レイヤ名の一覧)">[0-0]</button>
       <label class="scale">S=1/<input id="scale" type="number" inputmode="numeric" min="1" step="1" value="100" aria-label="縮尺の分母"></label>
-      <button id="t-save" class="btn small" type="button">保存</button>
-      <button id="t-export" class="btn small" type="button">書出</button>
+      <span id="zoom-chip" class="zoom" title="表示の倍率"></span>
+      <button id="fit" class="btn small" type="button" disabled data-icon="fit" title="図面の全体を表示 [Home]"><span>全体</span></button>
     </span>
   </footer>
 
@@ -175,6 +248,16 @@
     <label class="opt"><input id="show-empty" type="checkbox"> 図形のないレイヤも表示</label>
     <ul id="layer-list" class="layer-list"></ul>
   </aside>
+
+  <dialog id="drawer" class="drawer" aria-label="メニュー">
+    <div class="od-head"><strong>メニュー</strong><button class="btn small" type="button" data-close aria-label="閉じる">×</button></div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </dialog>
+
+  <dialog id="help" class="od">
+    <div class="od-head"><strong>操作の一覧</strong><button class="btn small" type="button" data-close aria-label="閉じる">×</button></div>
+    <div id="help-body" class="od-body help"></div>
+  </dialog>
 
   <dialog id="od" class="od">
     <div class="od-head">

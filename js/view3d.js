@@ -40,6 +40,13 @@ export class View3D {
     this.raf = 0;
     this.dirty = true;
     this.anim = null;
+    this.speed = { rotate: 0.4, pan: 1, zoom: 1 }; // 操作の速さ(1 = three.js の標準。回すのは、標準だと速すぎる)
+  }
+
+  /** 回す・動かす・拡大縮小の速さを変える。 */
+  setSpeed(speed) {
+    this.speed = speed;
+    if (this.controls) Object.assign(this.controls, { rotateSpeed: speed.rotate, panSpeed: speed.pan, zoomSpeed: speed.zoom });
   }
 
   async #init() {
@@ -59,6 +66,7 @@ export class View3D {
     this.controls.dampingFactor = 0.12;
     this.controls.screenSpacePanning = false; // 2本指で動かすとき、床に沿って動く
     this.controls.zoomToCursor = true;
+    this.setSpeed(this.speed);
     this.controls.addEventListener("change", () => (this.dirty = true));
     this.controls.addEventListener("start", () => (this.anim = null));
     this.partsGroup = new T.Group();

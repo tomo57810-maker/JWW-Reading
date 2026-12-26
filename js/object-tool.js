@@ -7,6 +7,7 @@ const HANDLE_PX = 22; // 角の取っ手を押せる範囲(画面px、半径)
 const ROTATE_OFFSET_PX = 34; // 回転の取っ手を、枠の上端から離す距離
 const TAP_PX = 6; // これより小さいドラッグは、タップとみなす
 const PICK_PX = 12; // タップで図形を選ぶときの許容距離
+const MOUSE_PICK_PX = 5; // マウスのクリックで選ぶときの許容距離(外れたら、範囲選択の始点にする)
 const SNAP_ANGLE = (15 * Math.PI) / 180;
 const SNAP_PX = 14; // 移動のとき、この距離(画面px)以内の点に吸着する
 const MAX_KEYS = 300; // 吸着を調べる「動かす側の点」の上限
@@ -21,7 +22,7 @@ export class ObjectTool {
    * @param {(title: string, hint?: string) => Promise<{dx:number, dy:number} | null>} [deps.askOffset] 横・縦の移動量(実寸mm)を入力してもらう
    * @param {() => void} [deps.onState]
    */
-  constructor({ viewer, edits, getSnap = () => null, getScale = () => 100, askOffset = async () => null, onState = () => {}, onMove = () => [], onUnmove = () => {} }) {
+  constructor({ viewer, edits, getSnap = () => null, getScale = () => 100, askOffset = async () => null, onState = () => {}, onMove = () => [], onUnmove = () => {}, onNotice = () => {} }) {
     this.viewer = viewer;
     this.edits = edits;
     this.getSnap = getSnap;
@@ -30,8 +31,11 @@ export class ObjectTool {
     this.onState = onState;
     this.onMove = onMove; // 図形を動かす直前: 一緒に動かした3D部品の番号を返す (ids, xf) => string[]
     this.onUnmove = onUnmove; // 図形の移動を取り消す直前 (op) => void
+    this.onNotice = onNotice; // できない理由を伝えるとき
+    this.plan = null; // 「移動」「複写」コマンドの途中: "move" / "copy"(範囲選択 → 選択確定 → 基点 → 移動先)
+    this.rubber = null; // クリックで始めた範囲選択の始点(次のクリックが終点)
     this.snapHit = null; // いま吸着している点(表示用)
-    this.baseMove = null; // 基点移動: { stage: "base"|"dest", base }
+    this.baseMove = null; // 移動・複写: { stage: "base"|"dest", base, copy, placed: 続けて複写した数 }
     this.stretch = null; // 伸縮: { stage: "window"|"offset", win, dx, dy }
     this.selection = []; // 選んでいる図形の番号(edits.entities の添字)
     this.additive = false; // 追加ボタン: 選び直さず、足す(すでに選んでいれば外す)
@@ -113,6 +117,8 @@ export class ObjectTool {
   }
 
   clearSelection() {
+    this.rubber = null;
+    this.marquee = null;
     this.baseMove = null;
     this.stretch = null;
     this.snapHit = null;
@@ -168,10 +174,21 @@ export class ObjectTool {
     return Boolean(h && h.kind !== "move");
   }
 
+  /** マウスを動かしているとき(ボタンは押していない): 範囲の四角・移動先の予告を追いかける。 */
+  hover(point) {
+    if (this.rubber) this.marquee = { x0: this.rubber.x, y0: this.rubber.y, x1: point.world.x, y1: point.world.y };
+    else if (this.baseMove) this.#showCandidate({ ...point, free: false });
+  }
+
   down(point) {
     if (this.baseMove) {
       this.drag = { kind: "basetap", at: point };
       this.#showCandidate(point);
+      return;
+    }
+    if (this.rubber) {
+      this.drag = { kind: "rubber" };
+      this.hover(point);
       return;
     }
     if (this.stretch?.stage === "offset") {
@@ -196,14 +213,27 @@ export class ObjectTool {
   /** 基点移動で、指の下にある吸着の候補を、印として見せる。 */
   #showCandidate(point) {
     const snap = this.getSnap();
-    const tol = (SNAP_PX * 1.3) / this.viewer.view.s;
-    if (this.baseMove.stage === "base") {
+    const tol = (SNAP_PX * (point.read ? 2 : 1.3)) / this.viewer.view.s;
+    if (point.free) this.snapHit = null; // 自由点は、吸着しない
+    else if (this.baseMove.stage === "base") {
       // 動かす側(選択中の図形)の端点・中点・中心から選ぶ
       const own = new SnapIndex(this.selection.map((i) => this.edits.entities[i]));
       this.snapHit = own.nearest(point.world, tol) ?? this.#nearestKey(point.world, tol);
     } else {
-      this.snapHit = snap?.nearest(point.world, tol, { exclude: this.selectionSet }) ?? null;
+      this.snapHit = snap?.nearest(point.world, tol, { exclude: this.baseMove.copy ? null : this.selectionSet }) ?? null;
     }
+    if (this.baseMove.stage === "dest") this.#previewPlace(this.snapHit ?? point.world);
+  }
+
+  /** 移動先・複写先の予告。 */
+  #previewPlace(p) {
+    const b = this.baseMove.base;
+    this.viewer.setFloatTransform(this.#shift(p.x - b.x, p.y - b.y), this.baseMove.copy);
+  }
+
+  #shift(dx, dy) {
+    const c = this.bounds();
+    return { cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, dx, dy, theta: 0, s: 1 };
   }
 
   #nearestKey(p, tol) {
@@ -220,6 +250,10 @@ export class ObjectTool {
     if (!d) return;
     if (d.kind === "basetap") {
       this.#showCandidate(point);
+      return;
+    }
+    if (d.kind === "rubber") {
+      this.hover(point);
       return;
     }
     if (d.kind === "stretchdrag") {
@@ -288,6 +322,14 @@ export class ObjectTool {
       this.viewer.redraw();
       return;
     }
+    if (d.kind === "rubber") {
+      // 範囲の終点: 左クリック=文字を除く、右クリック=文字を含む(Jw_cadと同じ)
+      const m = this.marquee;
+      this.rubber = this.marquee = null;
+      this.#selectRect(m, { withText: Boolean(point.read) });
+      this.viewer.redraw();
+      return;
+    }
     if (d.kind === "stretchdrag") {
       this.snapHit = null;
       this.onState();
@@ -337,14 +379,22 @@ export class ObjectTool {
     this.select(ids);
   }
 
-  #selectRect(rect) {
-    const hits = pickInRect(this.edits.entities, rect, this.#visible);
+  #selectRect(rect, { withText = true } = {}) {
+    const hits = pickInRect(this.edits.entities, rect, withText ? this.#visible : (e) => e.type !== "TEXT" && this.#visible(e));
     this.#applySelection(hits);
   }
 
   #tapSelect(point) {
-    const tol = PICK_PX / this.viewer.view.s;
+    const mouse = Boolean(point.free || point.read);
+    const tol = (mouse ? MOUSE_PICK_PX : PICK_PX) / this.viewer.view.s;
     const i = pickEntity(this.edits.entities, point.world.x, point.world.y, tol, this.#visible);
+    if (i < 0 && mouse) {
+      // マウス: 何もない所のクリックは、範囲選択の始点
+      if (!this.additive) this.select([]);
+      this.rubber = { x: point.world.x, y: point.world.y };
+      this.onState();
+      return;
+    }
     this.#applySelection(i >= 0 ? [i] : []);
   }
 
@@ -359,35 +409,96 @@ export class ObjectTool {
   }
 
   // ---- 基点移動: 動かす側の点(端点・中点・中心)を指定し、移動先の点(他の図形の点・基準点)を指定する ----
-  beginBaseMove() {
-    if (!this.hasSelection || this.frozen) return;
+  beginBaseMove({ copy = false } = {}) {
+    if (!this.hasSelection) return;
+    if (this.frozen && !copy) return void this.onNotice("固定中のため、もとの図面は動かせません。「固定」を押して外してください");
     this.cancelModes();
-    this.baseMove = { stage: "base", base: null };
+    this.baseMove = { stage: "base", base: null, copy, placed: 0 };
     this.onState();
   }
 
+  /** 「移動」「複写」コマンドを始める。選んであれば、すぐ基点の指示へ。なければ、範囲選択から。 */
+  beginPlace(kind) {
+    this.cancelModes();
+    this.plan = kind;
+    if (this.hasSelection) this.confirmPlan();
+    else this.onState();
+  }
+
+  /** 選択確定: 基点の指示へ進む。 */
+  confirmPlan() {
+    if (this.plan && this.hasSelection) this.beginBaseMove({ copy: this.plan === "copy" });
+  }
+
+  /** 移動・複写・範囲選択を、1段階戻す。戻せたら true(false なら、直前の編集を取り消す)。 */
+  stepBack() {
+    if (this.rubber) {
+      this.rubber = this.marquee = null;
+    } else if (this.stretch) {
+      this.cancelModes();
+    } else if (this.baseMove) {
+      if (this.baseMove.placed > 0) {
+        this.baseMove.placed -= 1; // 続けて複写しているとき: 最後の1つを取り消す
+        return false;
+      }
+      this.viewer.setFloatTransform(null);
+      this.snapHit = null;
+      this.baseMove = this.baseMove.stage === "dest" ? { ...this.baseMove, stage: "base", base: null } : null;
+    } else if (this.plan) {
+      if (this.hasSelection) this.select([]);
+      else this.plan = null;
+    } else return false;
+    this.onState();
+    this.viewer.redraw();
+    return true;
+  }
+
   #baseTap(point) {
-    const hit = this.snapHit;
+    const hit = point.free ? point.world : this.snapHit;
     if (this.baseMove.stage === "base") {
-      if (!hit) return; // 点に吸着できなかった: もう一度、選択中の図形の端点・中点をタップしてもらう
-      this.baseMove = { stage: "dest", base: { x: hit.x, y: hit.y } };
+      // 点に吸着できなかった: もう一度、選択中の図形の端点・中点を指示してもらう(マウスの左クリックは、自由な位置でよい)
+      if (!hit) return void this.onNotice(point.read ? "読取点がありません。自由な位置は、左クリックで指示します" : "選んだ図形の、端点か中点をタップしてください");
+      this.baseMove = { ...this.baseMove, stage: "dest", base: { x: hit.x, y: hit.y } };
       this.snapHit = null;
       this.onState();
       return;
     }
-    const dest = this.snapHit ?? point.world; // 吸着できなければ、タップした位置そのまま
+    if (point.read && !hit) return void this.onNotice("読取点がありません。自由な位置は、左クリックで指示します");
+    const dest = hit ?? point.world; // 吸着できなければ、タップした位置そのまま
     const b = this.baseMove.base;
-    this.baseMove = null;
+    this.#place(dest.x - b.x, dest.y - b.y);
+  }
+
+  /** 選んだ図形を、(dx, dy)だけ動かして置く。複写は、続けて何か所にも置ける。 */
+  #place(dx, dy) {
+    const xf = this.#shift(dx, dy);
     this.snapHit = null;
-    const c = this.bounds();
-    this.#commit({ type: "xform", xf: { cx: (c.x0 + c.x1) / 2, cy: (c.y0 + c.y1) / 2, dx: dest.x - b.x, dy: dest.y - b.y, theta: 0, s: 1 } });
+    if (this.baseMove.copy) {
+      const ids = [...this.selection];
+      this.edits.add({ type: "copy", ids, xf });
+      this.baseMove.placed += 1;
+      this.viewer.entities = this.edits.entities;
+      this.select(ids);
+    } else {
+      this.baseMove = this.plan = null;
+      this.#commit({ type: "xform", xf });
+    }
     this.onState();
+  }
+
+  /** 数値位置: 動かす量(実寸mm)を入力して置く。基点は要らない。 */
+  async askPlaceOffset() {
+    if (!this.baseMove) return;
+    const k = this.getScale(), copy = this.baseMove.copy;
+    const r = await this.askOffset(copy ? "複写する位置(実寸mm)" : "移動する量(実寸mm)", "元の位置から、横(→が+)・縦(↑が+)に何mmですか。");
+    if (r && this.baseMove && (r.dx || r.dy)) this.#place(r.dx / k, r.dy / k);
   }
 
   // ---- 伸縮(ストレッチ): 窓で囲んだ側の点だけを動かして、寸法を変える ----
   beginStretch() {
     if (!this.hasSelection || this.frozen) return;
     this.cancelModes();
+    this.plan = null;
     this.stretch = { stage: "window", win: null, dx: 0, dy: 0 };
     this.onState();
   }
@@ -429,6 +540,7 @@ export class ObjectTool {
   /** 基点移動・伸縮の途中経過をやめる。 */
   cancelModes() {
     const had = this.baseMove || this.stretch;
+    this.rubber = null;
     this.baseMove = null;
     this.stretch = null;
     this.snapHit = null;
@@ -466,6 +578,14 @@ export class ObjectTool {
     this.edits.add({ type: "add", entities });
     this.viewer.setEntities(this.edits.entities);
     this.onState();
+  }
+
+  /** 図形を差し替え、足す(コーナー・伸縮・切断・複線)。1回の「戻る」で、まとめて元に戻る。 */
+  replace(ids, entities, added = []) {
+    const op = this.edits.add({ type: "set", ids, entities, added });
+    this.viewer.setEntities(this.edits.entities);
+    this.onState();
+    return op;
   }
 
   /** 色を変える対象: 選んでいればその図形、選んでいなければ、表示中の図形すべて。 */

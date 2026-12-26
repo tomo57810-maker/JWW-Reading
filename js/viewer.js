@@ -12,6 +12,7 @@ const MULTI_TOUCH_GUARD_MS = 300; // 2本指の操作の直後、この間に触
 const SWIPE_BACK_MS = 700; // 右から左へのスワイプ(画面に戻る)とみなす、指が触れている時間の上限
 const SWIPE_BACK_MIN_PX = 90; // 左へ動かす距離の下限
 const LONG_PRESS_MS = 450; // 指の長押し(自由点)とみなす時間
+const CHORD_PX = 8; // 両ボタンを押したまま、これより動かさなければ「両クリック」(その位置を中央へ)
 const LONG_PRESS_MOVE_PX = 10; // これ以上指が動いたら、長押しではない
 
 export class Viewer {
@@ -39,6 +40,9 @@ export class Viewer {
     this.longPressTimer = 0;
     this.panPointerId = null; // 中ボタンで画面を動かしている指(マウス)
     this.panAt = null;
+    this.chord = null; // マウスの両ボタンドラッグ(Jw_cadの拡大・縮小・全体・前倍率): { x0, y0, x, y, done }
+    this.prevView = null; // 直前の表示(「前倍率」で戻る)
+    this.wheelAt = 0;
     this.onSwipeBack = () => {}; // 右から左へのスワイプで、いまのコマンドをやめて「画面」に戻るとき
     this.onLongPress = () => {}; // 長押しで自由点に切り替わったとき
     this.multiAt = -Infinity; // 2本以上の指が触れていた、いちばん新しい時刻
@@ -110,6 +114,70 @@ export class Viewer {
     this.#schedule();
   }
 
+  /** いまの表示を、「前倍率」で戻れるように覚える。 */
+  rememberView() {
+    this.prevView = { ...this.view };
+  }
+
+  /** 前倍率: 直前の表示に戻す(もう一度で、元に戻る)。 */
+  backView() {
+    if (!this.prevView) return;
+    [this.view, this.prevView] = [this.prevView, { ...this.view }];
+    this.#schedule();
+  }
+
+  /** 画面の中央(または指した所)を中心に、拡大・縮小する。 */
+  zoomStep(factor, at = null) {
+    const { width, height } = this.#cssSize();
+    this.rememberView();
+    this.zoomAt(at?.x ?? width / 2, at?.y ?? height / 2, factor);
+  }
+
+  /** 画面の点を、中央に動かす。 */
+  centerAt(sx, sy) {
+    const { width, height } = this.#cssSize();
+    this.rememberView();
+    this.panBy(width / 2 - sx, height / 2 - sy);
+  }
+
+  panBy(dx, dy) {
+    this.view = { ...this.view, tx: this.view.tx + dx, ty: this.view.ty + dy };
+    this.#schedule();
+  }
+
+  /** 画面の四角で囲んだ範囲を、画面いっぱいに拡大する。 */
+  zoomRect(x0, y0, x1, y1) {
+    const { width, height } = this.#cssSize();
+    const w = Math.max(Math.abs(x1 - x0), 1), h = Math.max(Math.abs(y1 - y0), 1), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    this.rememberView();
+    this.zoomAt(cx, cy, Math.min(width / w, height / h));
+    this.panBy(width / 2 - cx, height / 2 - cy);
+  }
+
+  /** 両ボタンドラッグの向きから、行う操作の名前(Jw_cadと同じ)。 */
+  #chordName() {
+    const dx = this.chord.x - this.chord.x0, dy = this.chord.y - this.chord.y0;
+    if (Math.hypot(dx, dy) < CHORD_PX) return "移動";
+    if (dy >= 0) return dx >= 0 ? "拡大" : "前倍率";
+    return dx >= 0 ? "全体" : "縮小";
+  }
+
+  #runChord() {
+    const c = this.chord, name = this.#chordName();
+    c.done = true;
+    if (name === "移動") this.centerAt(c.x0, c.y0);
+    else if (name === "拡大") this.zoomRect(c.x0, c.y0, c.x, c.y);
+    else if (name === "縮小") this.zoomStep(0.5, { x: c.x0, y: c.y0 });
+    else if (name === "全体") this.showAll();
+    else this.backView();
+  }
+
+  /** 全体を表示する(「前倍率」で戻れる)。 */
+  showAll() {
+    this.rememberView();
+    this.fit();
+  }
+
   /** 編集を当てはめた図形の並びに差し替える(nullは消された図形)。 */
   setEntities(list) {
     this.entities = list;
@@ -137,8 +205,8 @@ export class Viewer {
   }
 
   /** 選択中の図形にかける変換(ドラッグ中の見た目)。nullなら、そのまま。 */
-  setFloatTransform(xf) {
-    if (this.floating) this.floating.xf = xf;
+  setFloatTransform(xf, keep = false) {
+    if (this.floating) Object.assign(this.floating, { xf, keep }); // keep: 元の位置にも描く(複写)
     this.#schedule();
   }
 
@@ -263,6 +331,21 @@ export class Viewer {
     const { width, height } = this.#cssSize();
     this.#renderScene(this.ctx, { view: this.view, dpr, width, height, dark: this.dark, scene: this });
     if (this.model && this.overlay) this.overlay({ ctx: this.ctx, view: this.view, dpr, width, height });
+    if (this.chord && !this.chord.done) this.#drawChord(this.ctx, dpr);
+  }
+
+  /** 両ボタンドラッグの、囲む四角と、操作の名前。 */
+  #drawChord(ctx, dpr) {
+    const { x0, y0, x, y } = this.chord, name = this.#chordName();
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = ctx.fillStyle = "#e53935";
+    ctx.lineWidth = 1.5;
+    if (name === "拡大") ctx.strokeRect(x0, y0, x - x0, y - y0);
+    ctx.font = 'bold 15px "BIZ UDPGothic", "Yu Gothic", sans-serif';
+    ctx.textBaseline = "bottom";
+    ctx.fillText(name, x0 + 4, y0 - 4);
+    ctx.restore();
   }
 
   /**
@@ -315,7 +398,11 @@ export class Viewer {
   #drawFloating(ctx, { view, dpr, width, height }) {
     const f = this.floating;
     if (!f?.scene) return;
-    const xf = f.xf;
+    if (f.keep && f.xf) this.#drawFloatingAt(ctx, f.scene, null, { view, dpr, width, height });
+    this.#drawFloatingAt(ctx, f.scene, f.xf, { view, dpr, width, height });
+  }
+
+  #drawFloatingAt(ctx, scene, xf, { view, dpr, width, height }) {
     const minLine = MIN_LINE_PX / view.s;
     ctx.setTransform(dpr * view.s, 0, 0, -dpr * view.s, dpr * view.tx, dpr * view.ty);
     ctx.save();
@@ -326,7 +413,7 @@ export class Viewer {
       ctx.translate(-xf.cx, -xf.cy);
     }
     const k = xf ? xf.s : 1;
-    for (const b of f.scene.batches) {
+    for (const b of scene.batches) {
       if (b.kind === "fill") {
         ctx.fillStyle = b.css;
         ctx.fill(b.path);
@@ -340,11 +427,11 @@ export class Viewer {
     ctx.restore();
     ctx.setLineDash([]);
     const texts = xf
-      ? f.scene.texts.map((t) => {
+      ? scene.texts.map((t) => {
           const m = transformEntity({ type: "TEXT", x: t.x, y: t.y, end_x: t.ex, end_y: t.ey, height: t.h, rotation: t.rot }, xf);
           return { ...t, x: m.x, y: m.y, ex: m.end_x, ey: m.end_y, h: m.height, rot: m.rotation };
         })
-      : f.scene.texts;
+      : scene.texts;
     this.#drawTexts(ctx, texts, { view, dpr, width, height });
   }
 
@@ -437,6 +524,20 @@ export class Viewer {
     });
     c.addEventListener("pointermove", (ev) => {
       const cur = local(ev);
+      if (ev.pointerType === "mouse" && (this.chord || (ev.buttons & 3) === 3)) {
+        // 左右のボタンを両方押している: Jw_cadの両ボタンドラッグ。押しかけのコマンドの操作は、取りやめる
+        if (!this.chord) {
+          this.chord = { x0: cur.x, y0: cur.y, x: cur.x, y: cur.y, done: false };
+          if (this.toolPointerId !== null) this.tool?.abort?.();
+          this.toolPointerId = null;
+          this.pointers.delete(ev.pointerId);
+        } else if (!this.chord.done) {
+          if ((ev.buttons & 3) !== 3) this.#runChord(); // どちらかのボタンを離した
+          else Object.assign(this.chord, cur);
+        }
+        this.#schedule();
+        return;
+      }
       if (ev.pointerId === this.panPointerId) {
         this.view = { ...this.view, tx: this.view.tx + cur.x - this.panAt.x, ty: this.view.ty + cur.y - this.panAt.y };
         this.panAt = cur;
@@ -473,6 +574,12 @@ export class Viewer {
     const end = (ev, cancelled) => {
       const p = local(ev);
       const now0 = performance.now();
+      if (this.chord && ev.pointerType === "mouse") {
+        if (!this.chord.done && !cancelled) this.#runChord();
+        this.chord = null;
+        this.#schedule();
+        return;
+      }
       if (ev.pointerId === this.panPointerId) {
         this.panPointerId = null;
         return;
@@ -507,6 +614,9 @@ export class Viewer {
       (ev) => {
         ev.preventDefault();
         const p = local(ev);
+        const now = performance.now();
+        if (now - this.wheelAt > 800) this.rememberView(); // ホイールを回し始めたときの表示を、前倍率にする
+        this.wheelAt = now;
         this.zoomAt(p.x, p.y, Math.exp(-ev.deltaY * 0.0015));
       },
       { passive: false }

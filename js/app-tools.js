@@ -2,7 +2,8 @@
 import { AnnotationStore } from "./annotations.js";
 import { drawAnnotations } from "./annotation-render.js";
 import { SnapIndex } from "./geometry.js";
-import { ToolController, MEASURE_MODES, SHAPE_MODES, ATTR_MODES } from "./tools.js";
+import { ToolController, SHAPE_MODES, ATTR_MODES } from "./tools.js";
+import { LineCommands } from "./line-commands.js";
 import { aciToCss } from "./aci.js";
 import { EditStore } from "./edits.js";
 import { ObjectTool } from "./object-tool.js";
@@ -20,29 +21,10 @@ import { readDxfText } from "../vendor/ezjww.mjs";
 const $ = (id) => document.getElementById(id);
 const el0 = (sel) => document.querySelector(sel);
 
-// コントロールバーの案内(Jw_cadのコマンド名に合わせる)
-const HINTS = {
-  move: "画面: 指1本・ドラッグで動かす / 2本指・ホイールで拡大縮小",
-  mark: "基準点: 基準にする点を指示 → 距離(実寸mm)を入力",
-  select: "範囲: 囲むか、タップで選ぶ",
-  dim: "測定(寸法): 2点を指示",
-  area: "測定(面積): 角を順に指示 →「完了」",
-  route: "測定(ルート): 経路を順に指示 →「完了」",
-  line: "線: 始点 → 終点を指示。線種などは「属性取得」",
-  arrow: "矢印: 根元 → 先端を指示",
-  rect: "矩形: 対角の2点を指示(「数値」で大きさ)",
-  circle: "円: 中心 → 円周上の点を指示(「数値」で半径)",
-  wall: "壁3D: 壁をタップすると起こす・もう一度で外す。「自動」なら、まとめて起こす",
-  pipe: "配管3D: 配管の線をタップすると、つながった管を起こす・もう一度で外す。「自動」なら、まとめて起こす",
-  ctext: "文字: 書く位置を指示。大きさ・種類は「属性取得」",
-  pen: "赤ペン: なぞって書く",
-  text: "コメント(図面とは別の書き込み): 置く位置を指示",
-  erase: "消去: 消す図形を指示(図形がなければ、注釈を消す)",
-};
-// 点を指示するモードで、案内のうしろに付ける、点の取り方(Jw_cadの左クリック=自由点・右クリック=読取点)
-const POINT_MODES = new Set(["mark", "dim", "area", "route", "line", "arrow", "rect", "circle", "wall", "ctext"]);
 const finePointer = typeof matchMedia === "function" && matchMedia("(pointer: fine)").matches;
-const POINT_HOW = finePointer ? " 〔(L)自由点 (R)読取点〕" : " 〔タップ=読取点(近くの端点) 長押し=自由点〕";
+// 指示のうしろに付ける、点の取り方(Jw_cadの (L)free (R)Read と同じ)
+const HOW = finePointer ? "左クリック=自由な点 右クリック=端点に合わせる" : "タップ=近くの端点に合う 長押し=自由な点";
+const SHAPE_STEPS = { line: ["始点", "終点"], arrow: ["根元", "先端"], rect: ["1つめの角", "向かいの角"], circle: ["中心", "円周上の点"] };
 
 const prefs = {
   get(key, fallback) {
@@ -68,15 +50,16 @@ export function coreOf(snap) {
 
 export function setupTools({ viewer, getModel, getFileName, storage, ensureLayerVisible = () => {} }) {
   const el = {
-    bar: $("tools"), ctrl: $("ctrl"), scale: $("scale"), hint: $("tool-hint"),
+    bar: $("tools"), ctrl: $("ctrl"), scale: $("scale"), hint: $("tool-hint"), how: $("tool-how"), confirm: $("t-confirm"),
     base: $("t-base"), stretch: $("t-stretch"), num: $("t-num"), shapeNum: $("t-shape-num"), save: $("t-save"),
     off: $("off"), offTitle: $("off-title"), offHint: $("off-hint"), offDx: $("off-dx"), offDy: $("off-dy"), offDxLabel: $("off-dx-label"), offDyRow: $("off-dy-row"),
     add: $("t-add"), color: $("t-color"), lock: $("t-lock"), fixPos: $("t-fixpos"), rl: $("t-rl"), rr: $("t-rr"), big: $("t-big"), small: $("t-small"),
     done: $("t-done"), cancel: $("t-cancel"), copy: $("t-copy"), edit: $("t-edit"), del: $("t-del"), undo: $("t-undo"), exportBtn: $("t-export"),
     txt: $("txt"), txtInput: $("txt-input"), txtTitle: $("txt-title"), txtSizeRow: $("txt-size-row"), txtSize: $("txt-size"), resume: $("resume"),
-    opts: $("opts"), mOpts: $("m-opts"), aOpts: $("a-opts"), wTrace: $("w-trace"), wHow: $("w-how"), pOpts: $("p-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
-    groups: [...document.querySelectorAll("[data-group]")],
-    sOpts: $("s-opts"), autoWall: $("t-autowall"), wOpts: $("w-opts"), wH: $("w-h"), wT: $("w-t"), wZ: $("w-z"), wA: $("w-a"), to3d: $("t-3d"),
+    aOpts: $("a-opts"), wTrace: $("w-trace"), pOpts: $("p-opts"), pick: $("t-pick"), attrInfo: $("attr-info"), attrChip: $("attr-chip"), attrReset: $("t-attr-reset"),
+    lOpts: $("l-opts"), rOpts: $("r-opts"), cOpts: $("c-opts"), oOpts: $("o-opts"), kOpts: $("k-opts"), eOpts: $("e-opts"),
+    oDist: $("o-d"), oBoth: $("o-both"), oAgain: $("o-again"), kSplit: $("k-split"), eBase: $("e-base"),
+    autoWall: $("t-autowall"), wOpts: $("w-opts"), wH: $("w-h"), wT: $("w-t"), wZ: $("w-z"), wA: $("w-a"), to3d: $("t-3d"),
     ex: $("ex"), exMsg: $("ex-msg"), exOverlay: $("ex-overlay"), exAutosave: $("ex-autosave"), exDraft: $("ex-draft"),
   };
 
@@ -94,8 +77,6 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   let flashText = "";
   let flashTimer = 0;
   let afterTimer = 0;
-  const GROUPS = { measure: MEASURE_MODES, shape: SHAPE_MODES }; // 工具の「まとめ」ボタンと、その中のモード
-  const lastGroup = { measure: "dim", shape: "line" }; // まとめボタンを押したとき、最後に使った種類
   const history = []; // 「戻す」の順序: "ann"(注釈) / "edit"(図形の編集)
 
   el.exAutosave.checked = autosave;
@@ -106,8 +87,10 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
       flashText = "";
+      document.body.classList.remove("flashing");
       syncUi();
-    }, 2500);
+    }, 3500);
+    document.body.classList.add("flashing");
     syncUi();
   };
 
@@ -146,7 +129,6 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
 
   function updateSaveButton() {
     const dirty = isDirty();
-    el.save.textContent = dirty ? "保存●" : "保存";
     el.save.classList.toggle("dirty", dirty);
   }
 
@@ -215,6 +197,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     getScale: () => getScale(),
     askOffset: (title, hint, opts) => askOffset(title, hint, opts),
     onState: () => syncUi(),
+    onNotice: (msg) => flash(msg),
     onMove: (ids, xf) => {
       if (!parts.list.length) return [];
       const moved = followers(parts.list, ids.map((i) => edits.entities[i]), getScale());
@@ -230,10 +213,34 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     },
   });
 
+  const inputNum = (id) => {
+    const v = $(id).value;
+    return v !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
+  };
+  // 複線・コーナー・伸縮
+  const lines = new LineCommands({
+    viewer,
+    objectTool,
+    getScale,
+    snapPoint: (point) => tools.snapPoint(point),
+    getStyle: () => tools.lineStyle,
+    getDistance: () => inputNum("o-d") ?? 0,
+    onNotice: (msg) => msg && flash(msg),
+    // パソコンの左クリックで線を選んだら、間隔をすぐ打てるようにする(右クリックは、前回の間隔のまま。Jw_cadと同じ)
+    onPicked: (point) => {
+      if (!point.free) return;
+      el.oDist.focus();
+      el.oDist.select();
+    },
+    onState: () => syncUi(),
+  });
+
   const tools = new ToolController({
     viewer,
     store,
     objectTool,
+    lineCommands: lines,
+    getShapeOptions: () => ({ ortho: $("l-ortho").checked, angle: inputNum("l-angle"), length: inputNum("l-len") ?? 0, w: inputNum("r-w") ?? 0, h: inputNum("r-h") ?? 0, radius: inputNum("c-r") ?? 0 }),
     getScale,
     getSnap: () => snapIndex,
     getDrawStyle: () => {
@@ -257,8 +264,9 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     three.drawOver2d(frame);
     if (!frame.forExport) textRects.clear();
     const snap = tools.mode === "select" ? objectTool.snapHit : tools.snap;
-    drawAnnotations(frame, { items: store.items, draft: tools.draft, snap, selectedId: tools.selectedId, rects: textRects });
+    drawAnnotations(frame, { items: store.items, draft: tools.draft ?? tools.ghost, snap, selectedId: tools.selectedId, rects: textRects });
     if (tools.mode === "select") objectTool.drawOverlay(frame);
+    else if (tools.editsLine) lines.drawOverlay(frame);
   };
 
   /**
@@ -320,10 +328,8 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
 
   /** 「戻す」: 作図中の点 → 直前の操作(注釈・図形の編集のうち、新しいほう)の順に戻す。 */
   function undoLast() {
-    if (objectTool.baseMove || objectTool.stretch) {
-      objectTool.cancelModes();
-      return;
-    }
+    if (tools.mode === "select" && objectTool.stepBack()) return;
+    if (tools.editsLine && lines.undoStep()) return viewer.redraw();
     if (tools.undoDraft()) return;
     const kind = history.pop();
     if (kind === "part") parts.undo();
@@ -333,78 +339,108 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     syncUi();
   }
 
+  /** いま何をするかの案内: [指示, 点の取り方]。1つの操作ごとに変える(Jw_cadの左下の案内と同じ)。 */
+  function guideText() {
+    const n = tools.draft?.item.points?.length ?? 0;
+    const more = (first) => [n ? `次の点を指示(いま${n}点)。終わったら「完了」` : first, HOW];
+    if (SHAPE_STEPS[tools.mode]) return [tools.picking ? "同じ色・線種にしたい線を指示してください" : `${SHAPE_STEPS[tools.mode][n ? 1 : 0]}を指示してください`, tools.picking ? "" : HOW];
+    if (tools.editsLine) return [lines.hint(), lines.how(finePointer)];
+    switch (tools.mode) {
+      case "select": return selectGuide();
+      case "mark": return ["基準にする点を指示してください", HOW];
+      case "dim": return [n ? "測る終点を指示してください" : "測る始点を指示してください", HOW];
+      case "area": return more("面積を測る角を、順に指示してください");
+      case "route": return more("測る道すじを、順に指示してください");
+      case "ctext": return tools.picking ? ["同じ大きさ・色にしたい文字を指示してください", ""] : ["文字を書く位置を指示してください", HOW];
+      case "wall": return tools.wallTrace ? more("壁の線を、順に指示してください") : ["壁を押すと起こします。もう一度押すと外します", "まとめて起こすなら「自動」"];
+      case "pipe": return ["配管の線を押すと、つながった管を起こします", "まとめて起こすなら「自動」"];
+      case "pen": return ["なぞって書いてください", ""];
+      case "text": return ["コメントを置く位置を指示してください", ""];
+      case "erase": return ["消す図形を指示してください", ""];
+      default: return finePointer ? ["左のボタンから、コマンドを選んでください", "ドラッグ=画面を動かす ホイール=拡大・縮小"] : ["下のボタンから、コマンドを選んでください", "指1本=動かす 2本=拡大・縮小"];
+    }
+  }
+
+  function selectGuide() {
+    const bm = objectTool.baseMove, st = objectTool.stretch, word = objectTool.plan === "copy" || bm?.copy ? "複写" : "移動";
+    if (bm) {
+      if (bm.stage === "base") return [`${word}の基点を指示してください`, finePointer ? HOW : "選んだ図形の、端点か中点をタップ"];
+      return [bm.placed ? "続けて複写先を指示(「取消」で終わり)" : `${word}先の点を指示してください`, HOW];
+    }
+    if (st) return [st.stage === "window" ? "動かす側を、ドラッグで囲んでください" : "動かしたら「完了」を押してください", st.stage === "window" ? "" : "ドラッグか「数値で決める」で動かす"];
+    if (objectTool.rubber) return ["範囲の終点を指示してください", "左クリック=文字を除く 右クリック=文字を含む"];
+    if (objectTool.hasSelection) {
+      const c = objectTool.selection.length <= 200 ? colorSummary(edits.entities, objectTool.selection) : "";
+      const info = `${objectTool.selection.length.toLocaleString()}個を選択中${c ? `(${c})` : ""}`;
+      return [info, objectTool.plan ? "よければ「選択確定」を押してください" : objectTool.frozen ? "固定中(もとの図面は動かせません)" : "ドラッグでも動かせます"];
+    }
+    if (tools.selected) return ["書き込みを選択中。ドラッグで動かせます", ""];
+    return [`${objectTool.plan ? `${word}する` : ""}範囲を指示してください`, finePointer ? "クリック2回かドラッグで囲む 線の上を押すと1本だけ" : "ドラッグで囲む タップで1本だけ"];
+  }
+
   function syncUi() {
     objectTool.locked = isLocked();
+    const mode = tools.mode, select = mode === "select", bm = select ? objectTool.baseMove : null, st = select ? objectTool.stretch : null;
+    const plan = select ? (bm ? (bm.copy ? "copy" : "move") : objectTool.plan) : null;
+    const show = (e, on) => (e.hidden = !on);
     el.lock.setAttribute("aria-pressed", String(objectTool.locked));
-    el.lock.textContent = objectTool.locked ? "🔒 固定" : "🔓 固定";
-    el.fixPos.hidden = !realign;
-    for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === tools.mode));
-    const measuring = MEASURE_MODES.includes(tools.mode);
-    const shaping = SHAPE_MODES.includes(tools.mode);
-    const attrMode = ATTR_MODES.includes(tools.mode);
-    if (measuring) lastGroup.measure = tools.mode;
-    if (shaping) lastGroup.shape = tools.mode;
-    for (const g of el.groups) g.setAttribute("aria-pressed", String(GROUPS[g.dataset.group].includes(tools.mode)));
-    el.mOpts.hidden = !measuring;
-    el.sOpts.hidden = !shaping;
-    el.aOpts.hidden = !attrMode;
-    const wallMode = tools.mode === "wall";
-    el.wOpts.hidden = !wallMode;
-    el.pOpts.hidden = tools.mode !== "pipe";
-    const tapping = wallMode && !tools.wallTrace;
+    show(el.fixPos, realign);
+    for (const b of document.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === mode && !plan));
+    for (const b of document.querySelectorAll("[data-cmd]")) b.setAttribute("aria-pressed", String(b.dataset.cmd === plan));
+
+    // コマンドごとの選択肢
+    show($("z-opts"), mode === "move");
+    show(el.lOpts, mode === "line" || mode === "arrow");
+    show(el.rOpts, mode === "rect");
+    show(el.cOpts, mode === "circle");
+    show(el.oOpts, mode === "offset");
+    show(el.kOpts, mode === "corner");
+    show(el.eOpts, mode === "trim");
+    show(el.wOpts, mode === "wall");
+    show(el.pOpts, mode === "pipe");
+    el.oBoth.disabled = !lines.first;
+    el.oAgain.disabled = !lines.last?.side || Boolean(lines.first);
+    el.kSplit.setAttribute("aria-pressed", String(lines.split));
+    el.eBase.textContent = lines.base !== null ? "基準線をやめる" : "基準線にする";
+    el.eBase.setAttribute("aria-pressed", String(lines.base !== null));
+    el.eBase.disabled = !lines.first && lines.base === null;
     for (const b of document.querySelectorAll("[data-wall-how]")) b.setAttribute("aria-pressed", String((b.dataset.wallHow === "trace") === tools.wallTrace));
-    el.wTrace.hidden = !tools.wallTrace;
-    el.opts.hidden = !(measuring || attrMode || wallMode || tools.mode === "pipe");
+    show(el.wTrace, tools.wallTrace);
+    const attrMode = ATTR_MODES.includes(mode) || mode === "offset";
+    show(el.aOpts, attrMode);
     if (attrMode) {
+      show(el.pick, mode !== "offset"); // 複線は、指示した線と紛れるので、属性取得は「線」で行う
       el.pick.setAttribute("aria-pressed", String(tools.picking));
-      el.attrInfo.textContent = tools.picking ? "取りたい既存の図形をタップ" : tools.attrSummary();
+      el.attrInfo.textContent = tools.attrSummary();
       el.attrChip.style.background = aciToCss(tools.currentColor, viewer.dark);
-      el.attrReset.hidden = !(tools.lineAttr || tools.textAttr);
+      show(el.attrReset, tools.lineAttr || tools.textAttr);
     }
-    const info = tools.draftInfo;
-    const drafting = tools.drafting;
-    el.done.hidden = !drafting;
-    el.cancel.hidden = !drafting;
-    el.hint.textContent = flashText || (wallMode && !tapping ? "壁3D: 壁の線を順に指示 →「完了」。最初の点にもう一度触れると、輪を閉じます" : HINTS[tools.mode]) + (info && drafting ? `(${info.count}点)` : "") + (POINT_MODES.has(tools.mode) && !tapping ? POINT_HOW : "");
-    const need = info?.kind === "area" ? 3 : 2;
-    el.done.disabled = !info || info.count < need;
-    const shapeDraft = tools.shapeDrafting;
-    el.shapeNum.hidden = !(shapeDraft && tools.draft.item.points.length === 1);
-    el.cancel.hidden = el.cancel.hidden && !shapeDraft;
-    const sel = tools.mode === "select" ? tools.selected : null;
-    el.copy.hidden = !sel;
-    el.del.hidden = !sel;
-    el.edit.hidden = sel?.kind !== "text";
-    if (sel) el.hint.textContent = flashText || "選択中: ドラッグで移動、「複製」「削除」";
-    const obj = tools.mode === "select";
-    const objSel = obj && objectTool.hasSelection;
-    const busy = obj && (objectTool.baseMove || objectTool.stretch); // 基点移動・伸縮の途中
-    el.add.hidden = !obj || Boolean(busy);
-    el.autoWall.hidden = !obj || Boolean(busy);
-    el.color.hidden = !obj || Boolean(busy);
+
+    // 作図の途中・選んだものへの操作
+    const info = tools.draftInfo, drafting = tools.drafting, shaping = tools.shapeDrafting;
+    const counted = drafting && mode !== "dim"; // 点の数を決めずに続けるもの(面積・ルート・壁)
+    show(el.done, counted || st?.stage === "offset");
+    el.done.disabled = st ? st.dx === 0 && st.dy === 0 : !info || info.count < (info.kind === "area" ? 3 : 2);
+    show(el.cancel, drafting || shaping || bm || st);
+    show(el.shapeNum, shaping && tools.draft.item.points.length === 1 && mode !== "circle");
+    const busy = Boolean(bm || st), note = select ? tools.selected : null, objSel = select && objectTool.hasSelection;
+    const planning = Boolean(plan) && !bm;
+    show(el.confirm, planning && objSel);
+    show(el.num, bm || st?.stage === "offset");
+    show(el.edit, note?.kind === "text");
+    show(el.copy, !busy && !planning && (note || objSel));
+    show(el.del, !busy && !planning && (note || objSel));
+    show(el.add, select && !busy);
     el.add.setAttribute("aria-pressed", String(objectTool.additive));
-    for (const b of [el.rl, el.rr, el.big, el.small, el.base, el.stretch]) b.hidden = !objSel || Boolean(busy) || objectTool.frozen;
-    el.to3d.hidden = !objSel || Boolean(busy);
-    if (objSel && !busy) {
-      el.copy.hidden = false;
-      el.del.hidden = false;
-      el.hint.textContent = flashText || `${objectTool.selection.length}個を選択中${objectTool.selection.length <= 200 ? `(${colorSummary(edits.entities, objectTool.selection)})` : ""}${objectTool.frozen ? "・固定中" : ""}`;
-    }
-    if (busy) {
-      el.copy.hidden = true;
-      el.del.hidden = true;
-      el.cancel.hidden = false;
-      const bm = objectTool.baseMove;
-      const st = objectTool.stretch;
-      el.hint.textContent = flashText || (bm
-        ? bm.stage === "base" ? "動かす側の点(端点・中点)をタップ" : "移動先の点をタップ(2本指で動かして探せます)"
-        : st.stage === "window" ? "動かす側を、窓で囲む(ドラッグ)" : "ドラッグ、または「数値」で動かし、「完了」");
-      el.num.hidden = !(st && st.stage === "offset");
-      el.done.hidden = !(st && st.stage === "offset");
-      el.done.disabled = !(st && st.stage === "offset" && (st.dx !== 0 || st.dy !== 0));
-    } else {
-      el.num.hidden = true;
-    }
+    show(el.color, select && !busy && !planning);
+    show(el.autoWall, select && !busy && !planning);
+    for (const b of [el.rl, el.rr, el.big, el.small, el.base, el.stretch]) show(b, objSel && !busy && !planning && !objectTool.frozen);
+    show(el.to3d, objSel && !busy && !planning);
+
+    const [text, how] = edits ? guideText() : ["", ""];
+    el.hint.textContent = flashText || text;
+    el.how.textContent = flashText ? "" : how;
+    document.dispatchEvent(new Event("jww:sync"));
   }
 
   for (const b of document.querySelectorAll("[data-tool]")) b.addEventListener("click", () => {
@@ -419,7 +455,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
   viewer.onSwipeBack = () => tools.setMode("move"); // 右から左へのスワイプ: どのコマンドからも「画面」に戻る
   // キー操作: Esc・Ctrl+Z=戻る(Jw_cadと同じ)、Delete=選んだ図形を消去
   document.addEventListener("keydown", (ev) => {
-    if (!edits || document.querySelector("dialog[open]")) return;
+    if (!edits || document.body.dataset.menu || document.querySelector("dialog[open]")) return;
     if (ev.target instanceof Element && ev.target.closest("input, textarea, select, [contenteditable]")) return;
     if (ev.key === "Escape" || ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === "z")) {
       ev.preventDefault();
@@ -430,24 +466,59 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
       else tools.deleteSelected();
     }
   });
-  for (const g of el.groups) {
-    g.addEventListener("click", () => {
-      const name = g.dataset.group;
-      if (!GROUPS[name].includes(tools.mode)) tools.setMode(lastGroup[name]);
-    });
-  }
+  // 「移動」「複写」: 選んであれば、すぐ基点の指示へ。なければ、範囲選択から
+  for (const b of document.querySelectorAll("[data-cmd]")) b.addEventListener("click", () => {
+    if (!edits) return;
+    if (three.view === "3d") three.setView("2d");
+    if (tools.mode !== "select" || tools.selected) tools.setMode("select");
+    objectTool.beginPlace(b.dataset.cmd);
+    viewer.redraw();
+  });
+  el.confirm.addEventListener("click", () => objectTool.confirmPlan());
+  el.oDist.value = prefs.get("o.d", el.oDist.value);
+  el.oDist.addEventListener("input", () => {
+    prefs.set("o.d", el.oDist.value);
+    viewer.redraw();
+  });
+  // 入力欄で Enter: 図面の指示に戻る
+  el.ctrl.addEventListener("keydown", (ev) => (ev.key === "Enter" || ev.key === "Escape") && ev.target.matches("input") && ev.target.blur());
+  el.oBoth.addEventListener("click", () => {
+    lines.makeOffset(null);
+    viewer.redraw();
+  });
+  el.oAgain.addEventListener("click", () => {
+    lines.repeatOffset();
+    viewer.redraw();
+  });
+  el.kSplit.addEventListener("click", () => {
+    lines.split = !lines.split;
+    lines.first = null;
+    syncUi();
+    viewer.redraw();
+  });
+  el.eBase.addEventListener("click", () => {
+    lines.toggleBase();
+    viewer.redraw();
+  });
   el.pick.addEventListener("click", () => tools.togglePick());
   el.attrReset.addEventListener("click", () => tools.resetAttr());
   const objBusy = () => Boolean(objectTool.baseMove || objectTool.stretch);
   el.done.addEventListener("click", () => (objBusy() ? objectTool.finish() : tools.finish()));
-  el.cancel.addEventListener("click", () => (objBusy() ? objectTool.cancelModes() : tools.cancel()));
-  el.base.addEventListener("click", () => objectTool.beginBaseMove());
-  el.stretch.addEventListener("click", () => objectTool.beginStretch());
-  el.num.addEventListener("click", () => objectTool.askStretchOffset());
+  el.cancel.addEventListener("click", () => {
+    if (!objBusy()) return tools.cancel();
+    objectTool.plan = null;
+    objectTool.cancelModes();
+  });
+  el.base.addEventListener("click", () => objectTool.beginPlace("move"));
+  el.stretch.addEventListener("click", () => {
+    objectTool.plan = null;
+    objectTool.beginStretch();
+  });
+  el.num.addEventListener("click", () => (objectTool.baseMove ? objectTool.askPlaceOffset() : objectTool.askStretchOffset()));
   el.shapeNum.addEventListener("click", () => tools.askShapeNumbers());
   el.undo.addEventListener("click", undoLast);
   el.save.addEventListener("click", () => commitSave());
-  el.copy.addEventListener("click", () => (objectTool.hasSelection ? objectTool.copy() : tools.copySelected()));
+  el.copy.addEventListener("click", () => (objectTool.hasSelection ? objectTool.beginPlace("copy") : tools.copySelected()));
   el.del.addEventListener("click", () => (objectTool.hasSelection ? objectTool.delete() : tools.deleteSelected()));
   el.add.addEventListener("click", () => {
     objectTool.additive = !objectTool.additive;
@@ -601,7 +672,7 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
     parts.add({ kind: "wall", ids: [], path, closed, z0: w.z0, h: w.height, thick: w.thick, align: w.align, color: 7, label: "" });
   }
 
-    const three = setup3d({
+  const three = setup3d({
     getFileName, viewer, parts, getModel, getScale, prefs, flash, wallParams,
     getEdits: () => edits,
     setMode: (m) => tools.setMode(m),
@@ -878,9 +949,10 @@ export function setupTools({ viewer, getModel, getFileName, storage, ensureLayer
         const draft = await storage.get(`draft:${key}`);
         const r = applySnapshot(saved);
         savedCore = coreOf(snapshot()); // 保存した状態(なければ、原本のまま)
-        if (!r.ok) el.hint.textContent = `保存済みの図形の編集は、${r.reason}ため、読み込めませんでした`;
+        if (!r.ok) flash(`保存済みの図形の編集は、${r.reason}ため、読み込めませんでした`);
         viewer.setEntities(edits.entities);
         el.bar.hidden = false;
+        el.save.disabled = el.exportBtn.disabled = false;
         el.ctrl.hidden = false;
         if (draft && coreOf(draft) !== savedCore) {
           const choice = await askResume(Boolean(saved));

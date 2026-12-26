@@ -18,7 +18,7 @@ const types = {
 createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   let path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
-  if (path.endsWith("/")) path += "index.html";
+  if (/[/\\]$/.test(path)) path += "index.html";
   if (path.split(/[/\\]/).includes("node_modules") || path.includes("/.git")) {
     res.writeHead(404).end("not found");
     return;

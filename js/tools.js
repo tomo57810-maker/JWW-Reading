@@ -4,14 +4,15 @@ import { distance, polylineLength } from "./geometry.js";
 import { pickEntity } from "./edits.js";
 import { lineTypeLabel } from "./drawing.js";
 import { DEFAULT_TEXT_ATTR, makeTextEntities } from "./text.js";
+import { LINE_MODES } from "./line-commands.js";
+import { constrainLine } from "./line-tools.js";
 
 const SNAP_PX = 14; // 画面上で、この距離以内の端点に吸着する
 const READ_SNAP_FACTOR = 2; // 右クリック(読取点)は、指より広い範囲から探す(Jw_cadの読取と同じく、近くの点に必ず合わせる)
 const TAP_MOVE_PX = 10; // 指がこれ以上動いたら、「タップ」ではなく「ドラッグ」とみなす(赤ペン以外では、離した位置を採用)
 const PEN_MIN_STEP_PX = 2;
 
-export const MODES = ["move", "select", "dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "pen", "text", "erase"];
-export const MEASURE_MODES = ["dim", "area", "route"]; // 「測定」にまとめるモード
+export const MODES = ["move", "select", "dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "pen", "text", "erase", ...LINE_MODES];
 export const SHAPE_MODES = ["line", "rect", "circle", "arrow"]; // 図面に図形(線・矩形・円・矢印)を描き足すモード
 const ARROW_HEAD_MM = 3; // 矢印の頭の長さ(用紙mm)。短い矢印では、全長の半分まで
 const ARROW_HEAD_WIDTH = 0.3; // 矢印の頭の半幅(頭の長さに対する比)
@@ -35,7 +36,7 @@ export class ToolController {
    * @param {(wall: {path: number[][], closed: boolean}) => void} [deps.onWall] 壁をなぞり終えたとき(3Dの部品にする)
    * @param {() => void} [deps.onState] モードや作図中の状態が変わったとき
    */
-  constructor({ viewer, store, getScale, getSnap, askText, askDrawText = null, askOffset = async () => null, getTextRect = () => null, objectTool = null, getDrawStyle = () => ({}), getWallParams = () => ({ height: 2700, thick: 150, z0: 0, align: "center" }), onWall = () => {}, onTapWall = null, onTapPipe = null, onNotice = () => {}, onState = () => {} }) {
+  constructor({ viewer, store, getScale, getSnap, askText, askDrawText = null, askOffset = async () => null, getTextRect = () => null, objectTool = null, getDrawStyle = () => ({}), getWallParams = () => ({ height: 2700, thick: 150, z0: 0, align: "center" }), onWall = () => {}, onTapWall = null, onTapPipe = null, lineCommands = null, getShapeOptions = () => ({}), onNotice = () => {}, onState = () => {} }) {
     this.viewer = viewer;
     this.store = store;
     this.getScale = getScale;
@@ -47,6 +48,9 @@ export class ToolController {
     this.onWall = onWall;
     this.onTapWall = onTapWall; // 「壁3D」のタップ: (点(用紙mm), 許す距離(用紙mm)) => void
     this.onTapPipe = onTapPipe; // 「配管3D」のタップ
+    this.lines = lineCommands; // 複線・コーナー・伸縮
+    this.getShapeOptions = getShapeOptions; // 線・矩形・円の「水平・垂直」「寸法」など: { ortho, angle, length, w, h, radius }(長さは実寸mm)
+    this.ghost = null; // 半径を決めた円の、置く前の予告
     this.wallTrace = !onTapWall; // 壁3Dで、なぞって描くか(false なら、タップで壁を起こす)
     this.askOffset = askOffset;
     this.getTextRect = getTextRect;
@@ -77,9 +81,10 @@ export class ToolController {
     this.picking = false;
     this.sub = null;
     if (this.mode === "select") this.objectTool?.clearSelection(); // 選択モードを出るとき、選択と途中の操作を解除する
+    if (this.objectTool) this.objectTool.plan = null;
     this.mode = mode;
+    this.lines?.reset(mode);
     this.viewer.tool = mode === "move" ? null : this;
-    this.viewer.toolPointerId = null;
     this.viewer.toolPointerId = null;
     this.snap = null;
     this.onState();
@@ -106,6 +111,10 @@ export class ToolController {
     return true;
   }
 
+  get editsLine() {
+    return Boolean(this.lines) && LINE_MODES.includes(this.mode);
+  }
+
   /** タップした壁・配管を、3Dの部品にするモードか(点は置かない)。 */
   get tapsPart() {
     return this.mode === "pipe" || (this.mode === "wall" && !this.wallTrace);
@@ -113,7 +122,7 @@ export class ToolController {
 
   /** 指で点を置くモードか(測定・作図)。2本指の操作の前後の、うっかりタップを防ぐ処理の対象。 */
   get placesPoints() {
-    return ["dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "erase"].includes(this.mode);
+    return ["dim", "area", "route", "wall", "pipe", "mark", "line", "rect", "circle", "arrow", "ctext", "erase", ...LINE_MODES].includes(this.mode);
   }
 
   /** 2本目の指が触れたとき: 書きかけの赤ペンの線や、注釈の移動だけをやめる。点を置いた作図中の線は残す。 */
@@ -139,8 +148,33 @@ export class ToolController {
     this.drag = null;
     this.downAt = null;
     this.snap = null;
+    this.ghost = null;
     this.onState();
     this.viewer.redraw();
+  }
+
+  /** 複線で足す線の属性。 */
+  get lineStyle() {
+    return this.#shapeBase();
+  }
+
+  /** コントロールバーの「水平・垂直」「傾き」「寸法」に合わせて、2点目の位置を直す。 */
+  #fit(p) {
+    const a = this.draft?.item.points[0];
+    if (!a || !p || this.draft.item.points.length !== 1) return p;
+    const o = this.getShapeOptions(), k = this.getScale();
+    if (this.mode === "line" || this.mode === "arrow") return constrainLine(a, p, { ortho: o.ortho, angle: o.angle ?? null, length: (o.length || 0) / k });
+    if (this.mode === "rect" && o.w > 0) return { x: a.x + ((p.x >= a.x ? 1 : -1) * o.w) / k, y: a.y + ((p.y >= a.y ? 1 : -1) * (o.h || o.w)) / k };
+    return p;
+  }
+
+  /** 作図中の線・円を、指している点まで伸ばして見せる。 */
+  #preview(point) {
+    this.snap = this.#nearEndpoint(point);
+    const p = this.snap ?? point.world;
+    if (this.draft) this.draft.cursor = this.#fit(p);
+    const r = this.mode === "circle" && !this.draft ? this.getShapeOptions().radius / this.getScale() : 0;
+    this.ghost = r > 0 ? { item: { kind: "circle", points: [p], scale: this.getScale() }, cursor: { x: p.x + r, y: p.y } } : null;
   }
 
   /** 描き足す線のもとになる属性(レイヤ・色・線種・太さ)。属性取得していれば、その属性。 */
@@ -315,6 +349,10 @@ export class ToolController {
    * point.read(右クリック)は「読取点」=近い端点・中点など。読取点が近くになければ null。
    * どちらでもない(指のタップ)は、近くに端点があればそこ、なければ指した位置。
    */
+  snapPoint(point) {
+    return this.#snapPoint(point);
+  }
+
   #snapPoint(point) {
     if (point.free) return point.world;
     const index = this.getSnap();
@@ -332,9 +370,16 @@ export class ToolController {
   }
 
   hover(point) {
-    if (this.mode === "select" || this.tapsPart) return;
-    this.snap = this.#nearEndpoint(point);
-    if (this.draft) this.draft.cursor = this.snap ?? point.world;
+    // マウスを動かしているだけのとき: 近くの端点に印を出す(前のクリックの種類は、関係ない)
+    point = { ...point, free: false, read: false };
+    if (this.mode === "select") this.objectTool?.hover(point);
+    else if (this.editsLine) this.#hoverLine(point);
+    else if (!this.tapsPart) this.#preview(point);
+  }
+
+  #hoverLine(point) {
+    this.lines.hover(point);
+    this.snap = this.mode === "trim" && this.lines.first ? this.#nearEndpoint(point) : null; // 位置を決めるときだけ、端点に合わせる
   }
 
   #nearEndpoint(point) {
@@ -407,7 +452,7 @@ export class ToolController {
       case "select": {
         const ot = this.objectTool;
         // 基点移動・伸縮の途中や、選択中の図形の角・○の取っ手は、図面の図形の操作。それ以外は、まず注釈(コメント・基準点など)を探す
-        const forObject = ot && (ot.baseMove || ot.stretch || (ot.hasSelection && ot.hitsCornerHandle(point)));
+        const forObject = ot && (ot.baseMove || ot.stretch || ot.plan || ot.rubber || (ot.hasSelection && ot.hitsCornerHandle(point)));
         const hit = forObject ? null : this.#pick(point);
         if (ot && !hit) {
           this.selectedId = null;
@@ -440,10 +485,10 @@ export class ToolController {
       case "circle":
       case "arrow":
       case "ctext":
-        this.snap = this.#nearEndpoint(point);
-        if (this.draft) this.draft.cursor = this.snap ?? point.world;
+        this.#preview(point);
         break;
       default:
+        if (this.editsLine) this.#hoverLine(point);
         break;
     }
   }
@@ -484,10 +529,10 @@ export class ToolController {
       case "arrow":
       case "ctext":
         // 指を動かしている間も、吸着の位置と途中の長さを見せる(離した位置が採用される)
-        this.snap = this.#nearEndpoint(point);
-        if (this.draft) this.draft.cursor = this.snap ?? point.world;
+        this.#preview(point);
         break;
       default:
+        if (this.editsLine) this.#hoverLine(point);
         break;
     }
   }
@@ -500,6 +545,12 @@ export class ToolController {
       this.sub = null;
       sub.up(point);
       this.onState();
+      this.viewer.redraw();
+      return;
+    }
+    if (this.editsLine) {
+      this.lines.up(point, moved);
+      this.snap = null;
       this.viewer.redraw();
       return;
     }
@@ -570,9 +621,18 @@ export class ToolController {
       case "rect":
       case "circle":
       case "arrow": {
-        const p = this.#snapPoint(point);
+        const p = this.#fit(this.#snapPoint(point));
         if (!p) {
           this.#noReadPoint();
+          break;
+        }
+        this.ghost = null;
+        const radius = this.mode === "circle" && !this.draft ? this.getShapeOptions().radius : 0;
+        if (radius > 0) {
+          // 半径が決まっている円: 中心を指示するだけで描く
+          this.#commitShape(p, { x: p.x + radius / this.getScale(), y: p.y });
+          this.snap = null;
+          this.onState();
           break;
         }
         if (!this.draft) this.draft = { item: { kind: this.mode, points: [], scale: this.getScale() }, cursor: null };

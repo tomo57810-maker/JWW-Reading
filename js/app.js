@@ -8,6 +8,7 @@ import { OneDriveDialog } from "./onedrive-dialog.js";
 import { CLIENT_ID, EXPLORER_HOSTS } from "./config.js";
 import { countDragged, describePayload, fetchDrawing, pickDrawingUrl, pickDrawingUrls, remoteDrawing } from "./remote-drop.js";
 import { setupTools } from "./app-tools.js";
+import { setupShell } from "./ui-shell.js";
 import { LocalAnnotationStorage, fingerprintOf, storageKey } from "./annotations.js";
 import { FileLibrary } from "./library.js";
 
@@ -96,7 +97,11 @@ function saveView() {
   const { s, tx, ty } = viewer.view;
   storage.set(`view:${state.key}`, { s, tx, ty, hidden: [...layerPanel.hidden], write: state.model.writeLayer?.key ?? null }, "meta");
 }
-viewer.onChange = () => scheduleViewSave();
+const zoomChip = $("zoom-chip");
+viewer.onChange = (view) => {
+  scheduleViewSave();
+  if (state.model) zoomChip.textContent = `×${((view.s * 25.4) / 96).toFixed(2)}`; // 用紙の原寸を1とした、表示の倍率
+};
 viewer.onLongPress = () => setStatus("長押し: 自由点(吸着しません)。指を離すと、その位置に点を指示します");
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) saveView();
@@ -142,18 +147,18 @@ async function openFile(file, { fromLibrary = false } = {}) {
     }
     if (view?.hidden) layerPanel.setHidden(view.hidden.filter((k) => model.groups.some((g) => g.layers.some((l) => l.key === k))));
     viewer.setModel(model, new Set(layerPanel.hidden));
-    els.name.textContent = file.name;
+    els.name.textContent = els.name.title = file.name;
     await toolkit.onOpened(model, file, bytes, key);
-    viewer.fit(); // 測定バーが出て、図面の表示領域が変わったので合わせ直す
-    if (view && Number.isFinite(view.s) && Number.isFinite(view.tx) && Number.isFinite(view.ty)) {
-      viewer.view = { s: view.s, tx: view.tx, ty: view.ty };
-      viewer.redraw();
-    }
     els.empty.hidden = true;
     $("sb-tools").hidden = false;
     layerPanel.render(); // 書込レイヤの印を、呼び戻した書込レイヤに合わせる
     layerBar.refresh();
     updateWriteChip();
+    viewer.fit(); // ツールバーやレイヤバーが出て、図面の表示領域が変わったので合わせ直す
+    if (view && Number.isFinite(view.s) && Number.isFinite(view.tx) && Number.isFinite(view.ty)) {
+      viewer.view = { s: view.s, tx: view.tx, ty: view.ty };
+      viewer.redraw();
+    }
     els.fit.disabled = false;
     els.layersBtn.disabled = false;
     const unsupportedKinds = model.unsupportedTypes?.length ? `(${model.unsupportedTypes.join("・")})` : "";
@@ -236,7 +241,8 @@ $("od-btn").addEventListener("click", () => oneDrive.open());
 // サインインの画面遷移から戻ってきたときは、続きの画面を自動で開く
 if (/[#&](code|error)=/.test(location.hash)) oneDrive.open();
 
-els.fit.addEventListener("click", () => viewer.fit());
+els.fit.addEventListener("click", () => viewer.showAll());
+setupShell({ viewer, toolkit });
 els.layersBtn.addEventListener("click", () => { els.panel.hidden = !els.panel.hidden; });
 els.panelClose.addEventListener("click", () => { els.panel.hidden = true; });
 els.allOn.addEventListener("click", () => layerPanel.setAll(true));
@@ -433,7 +439,7 @@ async function handleIncoming(files, pos) {
   }
   const r = await askChoice({
     title: `「${f.name}」をどうしますか`,
-    note: `いま開いている図面「${state.fileName}」があります。別の図面として開くと、いまの図面は閉じます(保存していない作業は、「下書き」として残ります)。図形として取り込むと、いまの図面に、この中の図形が入ります(いまの書込レイヤ「${writeLayerName()}」に入り、選んだ状態になります。入れ先を変えるときは、「レイヤ」の一覧で、レイヤの「書込」を押してから、もう一度ドラッグしてください)。`,
+    note: `いま開いている図面「${state.fileName}」があります。別の図面として開くと、いまの図面は閉じます(保存していない作業は、「下書き」として残ります)。図形として取り込むと、いまの図面に、この中の図形が入ります(いまの書込レイヤ「${writeLayerName()}」に入り、選んだ状態になります。入れ先を変えるときは、レイヤの一覧で、レイヤの「書込」を押してから、もう一度ドラッグしてください)。`,
     factor: true,
     buttons: [{ label: "図形として取り込む", value: "figure", primary: true }, { label: "建築図として3Dに使う", value: "walls" }, { label: "図面として開く", value: "open" }, { label: "やめる", value: null }],
   });

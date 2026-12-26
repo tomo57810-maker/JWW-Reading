@@ -220,6 +220,7 @@ export function pickInRect(entities, rect, isVisible = () => true) {
  *   { type: "add", entities: [...], newIds: [...] }  新しい図形(線・矩形・円など)を、末尾に描き足す
  *   { type: "color", ids: [...], color }  図形の色(ACI番号)を変える
  *   { type: "delete", ids: [...] }     図形を消す
+ *   { type: "set", ids: [...], entities: [...], added: [...], newIds: [...] }  図形を差し替え(null なら消す)、added を末尾に足す(コーナー・伸縮・切断・複線)
  *   { type: "copy", ids: [...], xf, newIds: [...] }  変換した複製を、末尾に追加する
  */
 export class EditStore {
@@ -254,6 +255,10 @@ export class EditStore {
       case "delete":
         for (const id of op.ids) this.entities[id] = null;
         break;
+      case "set":
+        op.ids.forEach((id, k) => (this.entities[id] = op.entities[k]));
+        op.newIds.forEach((nid, k) => (this.entities[nid] = op.added[k]));
+        break;
       case "copy":
         op.newIds.forEach((nid, k) => {
           const src = this.entities[op.ids[k]];
@@ -268,6 +273,7 @@ export class EditStore {
   add(op) {
     if (op.type === "copy") op = { ...op, newIds: op.ids.map((_, k) => this.entities.length + k) };
     if (op.type === "add") op = { ...op, ids: [], newIds: op.entities.map((_, k) => this.entities.length + k) };
+    if (op.type === "set") op = { ...op, added: op.added ?? [], newIds: (op.added ?? []).map((_, k) => this.entities.length + k) };
     this.ops.push(op);
     this.#apply(op);
     this.onAdd(op);
@@ -312,8 +318,9 @@ export class EditStore {
       return { ok: false, reason: "図形の数が一致しません" };
     }
     for (const op of data.ops) {
-      if (!["xform", "delete", "copy", "stretch", "add", "color"].includes(op?.type) || !Array.isArray(op.ids)) continue;
+      if (!["xform", "delete", "copy", "stretch", "add", "color", "set"].includes(op?.type) || !Array.isArray(op.ids)) continue;
       if (op.type === "add" && !(Array.isArray(op.entities) && Array.isArray(op.newIds) && op.newIds.length === op.entities.length && op.newIds.every((n) => Number.isInteger(n) && n >= this.entities.length))) continue;
+      if (op.type === "set" && !(Array.isArray(op.entities) && op.entities.length === op.ids.length && Array.isArray(op.added) && Array.isArray(op.newIds) && op.newIds.length === op.added.length && op.newIds.every((n) => Number.isInteger(n) && n >= this.entities.length))) continue;
       if ((op.type === "xform" || op.type === "copy") && !(op.xf && Number.isFinite(op.xf.s) && Number.isFinite(op.xf.theta))) continue;
       if (op.type === "color" && !(Number.isInteger(op.color) && op.color >= 0 && op.color < 256)) continue;
       if (op.type === "stretch" && !(op.win && [op.win.x0, op.win.y0, op.win.x1, op.win.y1, op.dx, op.dy].every(Number.isFinite))) continue;
