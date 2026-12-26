@@ -1,9 +1,9 @@
 // 機器・衛生器具の3Dの形。大きさは、図面の幅・奥行と、カタログの寸法(equip-catalog.js)から決める。
 // 長さは実寸mm。s: 幅の向き(中心が0)、d: 奥行の向き(+が前=使う人の側・吹き出す側)、z: 床からの高さ。
 import { tools } from "./fittings3d.js";
-import { CATALOG, equipName, outdoorSize } from "./equip-catalog.js";
+import { CATALOG, equipName, FURNITURE, outdoorSize, PLATES } from "./equip-catalog.js";
 
-const W = "eqWhite", C = "eqCeramic", S = "eqSteel", D = "eqDark", I = "eqIvory", U = "eqSus", H = "eqChrome", G = "eqGlass", R = "eqRed";
+const W = "eqWhite", C = "eqCeramic", S = "eqSteel", D = "eqDark", I = "eqIvory", U = "eqSus", H = "eqChrome", G = "eqGlass", R = "eqRed", B = "eqBlue", Y = "eqYellow", L = "eqLamp", K = "eqGreen", M = "eqWood";
 
 /** 曲面などを足した道具。 */
 function kit(ctx) {
@@ -291,6 +291,187 @@ const SHAPES = {
       t.faucet((q[0] + q[2]) / 2, Math.max(-d + 32, q[1] - 30), top, Math.min(220, (q[3] - q[1]) * 0.5 + 30), 210);
     }
   },
+  /** 実験用流し: ステンレスの開いた脚の上に、深い水槽。前は水槽の覆い、下はすのこ棚。水栓は、3口の化学水栓と、レバーの混合栓 */
+  labsink(p, t, z) {
+    const c = CATALOG.labsink, w = p.w / 2, d = p.d / 2, top = z + (p.h ?? c.h), leg = 40, low = top - c.skirt;
+    const own = p.bowls?.length ? p.bowls.map(([s, y, a, b, ds, dd]) => {
+      const q = [Math.max(-w + 45, s - a / 2), Math.max(-d + 110, y - b / 2), Math.min(w - 45, s + a / 2), Math.min(d - 60, y + b / 2)];
+      return Object.assign(q, { drain: [ds, dd] });
+    }) : [Object.assign([-w + 45, -d + 125, w - 45, d - 75], { drain: [w - 145, -d + 230] })];
+    // 脚・脚の先(高さを変えるねじ)・下の横木・すのこ棚
+    const rows = p.w > 1350 ? [-w + leg / 2, 0, w - leg / 2] : [-w + leg / 2, w - leg / 2];
+    for (const s of rows) for (const y of [-d + leg / 2, d - leg / 2]) {
+      t.box(s - leg / 2, s + leg / 2, y - leg / 2, y + leg / 2, z + 45, low + 20, U, true);
+      t.tube([[s, y, z], [s, y, z + 45]], 9, H);
+      t.tube([[s, y, z], [s, y, z + 10]], 20, D);
+    }
+    for (const y of [-d + leg / 2, d - leg / 2]) t.box(-w + leg, w - leg, y - 12, y + 12, z + 138, z + 163, U);
+    for (const s of [-w + leg / 2, w - leg / 2]) t.box(s - 12, s + 12, -d + leg, d - leg, z + 138, z + 163, U);
+    const n = Math.max(4, Math.round((p.d - 80) / 75));
+    for (let i = 0; i < n; i++) { const y = -d + 50 + ((p.d - 100) * (i + 0.5)) / n; t.box(-w + 20, w - 20, y - 16, y + 16, z + 163, z + 170, U); }
+    // 天板と、水槽の覆い(前と横)、後ろの水返し
+    t.deck(-w, w, -d, d, top - 45, top, own, U);
+    for (const [s0, s1, d0, d1] of [[-w, w, d - 14, d], [-w, -w + 14, -d, d - 14], [w - 14, w, -d, d - 14], [-w + 14, w - 14, -d, -d + 14]]) t.box(s0, s1, d0, d1, low, top - 45, U, d1 === d);
+    t.box(-w, w, -d, -d + 25, top, top + c.back, U, true);
+    for (const q of own) {
+      t.tub(q[0], q[2], q[1], q[3], top - c.bowl, top, U, 30);
+      const ds = Math.max(q[0] + 75, Math.min(q[2] - 75, q.drain[0])), dd = Math.max(q[1] + 75, Math.min(q[3] - 75, q.drain[1]));
+      t.loft([[t.oval(ds, dd, 57, 57), top - c.bowl + 1], [t.oval(ds, dd, 52, 52), top - c.bowl + 4]], D, { top: true });
+      // 排水のトラップ
+      t.tube([[ds, dd, top - c.bowl], [ds, dd, top - c.bowl - 170]], 45, S);
+      t.tube([[ds, dd, top - c.bowl - 110], [ds, dd - 70, top - c.bowl - 110], [ds, dd - 95, top - c.bowl - 135], [ds, dd - 95, z + 5]], 22, S);
+    }
+    const m = own[0], mid = (m[0] + m[2]) / 2, y0 = -d + 65, wide = p.w >= 800;
+    // 3口の化学水栓: 高い柱の上に、左右と中央の細い口
+    const s0 = wide ? mid - (m[2] - m[0]) * 0.24 : mid, hi = top + 300;
+    t.loft([[t.oval(s0, y0, 26, 26), top], [t.oval(s0, y0, 22, 22), top + 18]], H, { top: true });
+    t.tube([[s0, y0, top], [s0, y0, hi]], 13, H);
+    for (const [u, v] of [[-1, 0.25], [1, 0.25], [0, 1]]) {
+      const x = (k) => s0 + u * k, y = (k) => y0 + v * k;
+      t.tube([[s0, y0, hi - (v === 1 ? 0 : 60)], [x(70), y(70), hi - (v === 1 ? 0 : 60)], [x(105), y(105), hi - (v === 1 ? 20 : 80)], [x(115), y(115), hi - (v === 1 ? 75 : 135)]], 8, H);
+      t.box(x(48) - 14, x(48) + 14, y(48) - 14, y(48) + 14, hi - (v === 1 ? -8 : 52), hi - (v === 1 ? -26 : 34), D); // 開け閉めの取っ手
+    }
+    // レバーの混合栓
+    if (wide) {
+      const s1 = mid + (m[2] - m[0]) * 0.22;
+      t.loft([[t.oval(s1, y0, 27, 27), top], [t.oval(s1, y0, 24, 24), top + 120]], H, { top: true });
+      t.tube([[s1, y0, top + 95], [s1, y0 + 90, top + 140], [s1, y0 + 175, top + 150], [s1, y0 + 190, top + 125]], 11, H);
+      t.box(s1 - 9, s1 + 9, y0 - 20, y0 + 75, top + 122, top + 136, H);
+    }
+  },
+  // ---- 壁・天井に付く小さな物。壁の物は z0 が中心の高さで、-d 側が壁の面。天井の物は z0 が天井の面 ----
+  outlet(p, t, z) {
+    const m = p.em ? R : I, w = 35;
+    if (p.ceil) {
+      t.box(-w, w, -60, 60, z - 9, z, W, true);
+      for (const y of [-24, 24]) { t.box(-15, 15, y - 15, y + 15, z - 12, z - 9, m); for (const s of [-6, 6]) t.box(s - 1.5, s + 1.5, y - 5, y + 5, z - 13, z - 12, D); }
+      return;
+    }
+    const a = -p.d / 2, f = a + 8;
+    t.box(-w, w, a, f, z - 60, z + 60, W, true);
+    for (const y of [-22, 22]) {
+      t.box(-16, 16, f, f + 2.5, z + y - 16, z + y + 16, m, true);
+      for (const s of [-6, 6]) t.box(s - 1.5, s + 1.5, f + 2.5, f + 3.2, z + y - 1, z + y + 9, D);
+      t.box(-3, 3, f + 2.5, f + 3.2, z + y - 11, z + y - 5, D);
+    }
+    if (p.wp) { // 防雨のふた
+      t.box(-44, 44, a, a + 48, z + 45, z + 72, I, true);
+      for (const s of [-44, 40]) t.box(s, s + 4, a, a + 48, z - 30, z + 45, I);
+      t.box(-40, 40, a + 42, a + 48, z - 10, z + 45, I);
+    }
+  },
+  lan(p, t, z) { jack(p, t, z, B, "square"); },
+  tel(p, t, z) { jack(p, t, z, Y, "square"); },
+  tv(p, t, z) { jack(p, t, z, S, "round"); },
+  switch(p, t, z) {
+    const a = -p.d / 2, f = a + 8, n = p.n ?? 1, cols = Math.ceil(n / 3), w = p.w / 2;
+    t.box(-w, w, a, f, z - 60, z + 60, W, true);
+    for (let i = 0; i < n; i++) {
+      const c = Math.floor(i / 3), rows = Math.min(3, n - c * 3), h = 66 / rows, x = (c - (cols - 1) / 2) * 46, y = z + 33 - h * ((i % 3) + 0.5);
+      t.box(x - 20, x + 20, f, f + 4, y - h / 2 + 1, y + h / 2 - 1, I, true);
+      t.box(x + 10, x + 14, f + 4, f + 5, y - 2, y + 2, K);
+    }
+  },
+  remote(p, t, z) {
+    const w = p.w / 2, a = -p.d / 2, f = p.d / 2, h = 60;
+    t.box(-w, w, a, f, z - h, z + h, W, true);
+    t.box(-w * 0.78, w * 0.78, f, f + 1.5, z + h * 0.05, z + h * 0.78, p.of === "center" ? B : D, true); // 画面
+    const n = p.of === "center" ? 6 : 3;
+    for (let i = 0; i < n; i++) { const s = -w * 0.78 + (w * 1.56 * (i + 0.5)) / n; t.box(s - 10, s + 10, f, f + 3, z - h * 0.55, z - h * 0.2, i ? S : { vent: K, water: R }[p.of] ?? B); }
+  },
+  light(p, t, z) {
+    const w = p.w / 2, d = p.d / 2;
+    t.box(-w, w, -d, d, z - 22, z, W, true);
+    t.loft([[t.round(-w + 6, w - 6, -d * 0.55, d * 0.55, Math.min(18, d * 0.4)), z - 62], [t.round(-w + 2, w - 2, -d * 0.78, d * 0.78, Math.min(18, d * 0.5)), z - 42], [t.round(-w + 2, w - 2, -d * 0.82, d * 0.82, Math.min(18, d * 0.5)), z - 22]], L, { bottom: true });
+  },
+  speaker(p, t, z) {
+    const r = p.w / 2;
+    t.loft([[t.oval(0, 0, r - 14, r - 14), z - 12], [t.oval(0, 0, r, r), z - 5], [t.oval(0, 0, r, r), z]], W, { bottom: true });
+    t.loft([[t.oval(0, 0, r - 26, r - 26), z - 13], [t.oval(0, 0, r - 26, r - 26), z - 12]], S, { bottom: true });
+    for (const q of [0.25, 0.45, 0.65]) t.ringTube(t.oval(0, 0, r * q, r * q).map(([s, y]) => t.pt(s, y, z - 14)), 2, D);
+  },
+  sensor(p, t, z) {
+    const r = p.w / 2;
+    t.loft(p.heat ? [[t.oval(0, 0, r * 0.45, r * 0.45), z - 32], [t.oval(0, 0, r * 0.95, r * 0.95), z - 16], [t.oval(0, 0, r, r), z]] : [[t.oval(0, 0, r * 0.62, r * 0.62), z - 45], [t.oval(0, 0, r * 0.66, r * 0.66), z - 24], [t.oval(0, 0, r, r), z - 16], [t.oval(0, 0, r, r), z]], W, { bottom: true });
+    if (!p.heat) t.ringTube(t.oval(0, 0, r * 0.67, r * 0.67).map(([s, y]) => t.pt(s, y, z - 32)), 3, D);
+    t.box(r * 0.78, r * 0.86, -3, 3, z - 18, z - 14, R);
+  },
+  motion(p, t, z) {
+    const r = p.w / 2;
+    t.loft([[t.oval(0, 0, r, r), z - 6], [t.oval(0, 0, r, r), z]], W, { bottom: true });
+    t.loft([[t.oval(0, 0, r * 0.12, r * 0.12), z - 34], [t.oval(0, 0, r * 0.36, r * 0.36), z - 26], [t.oval(0, 0, r * 0.5, r * 0.5), z - 6]], I, { bottom: true });
+  },
+  wap(p, t, z) {
+    const w = p.w / 2;
+    t.loft([[t.round(-w + 16, w - 16, -w + 16, w - 16, 28), z - 38], [t.round(-w, w, -w, w, 40), z - 22], [t.round(-w, w, -w, w, 40), z]], W, { bottom: true });
+    t.box(-14, 14, -4, 4, z - 40, z - 37, B);
+  },
+  gascock(p, t, z) {
+    const a = -p.d / 2;
+    t.tube([[0, a, z], [0, a + 6, z]], 26, H);
+    t.tube([[0, a, z], [0, a + 45, z], [0, a + 60, z + 6], [0, a + 78, z + 30]], 11, Y);
+    t.tube([[0, a + 78, z + 30], [0, a + 95, z + 58]], 8, H);
+    t.box(-28, 28, a + 38, a + 48, z + 14, z + 22, R);
+  },
+  // ---- 実験台・家具・物品(床に置く物)。z0 が床 ----
+  labbench(p, t, z) {
+    const w = p.w / 2, d = p.d / 2, top = z + p.h, n = Math.max(1, Math.round(p.w / 600)), both = p.d > 1100;
+    t.box(-w, w, -d, d, top - 30, top, D, true);
+    for (const s of [-w + 30, w - 30]) for (const y of [-d + 30, d - 30]) t.box(s - 20, s + 20, y - 20, y + 20, z, top - 30, W, true);
+    for (const y of both ? [-1, 1] : [1]) for (let i = 0; i < n; i++) {
+      const a = -w + 55 + ((p.w - 110) * i) / n, b = a + (p.w - 110) / n - 12, f = d - 40, in0 = both ? 20 : -d + 40;
+      if (i % 2 === 1 && n > 1) continue; // ひざの入る所
+      t.box(a, b, Math.min(y * in0, y * f), Math.max(y * in0, y * f), z + 90, top - 40, W, true);
+      for (let k = 0; k < 3; k++) t.box((a + b) / 2 - 50, (a + b) / 2 + 50, Math.min(y * f, y * (f + 14)), Math.max(y * f, y * (f + 14)), top - 110 - k * 190, top - 98 - k * 190, S);
+    }
+    t.box(-w + 50, w - 50, -8, 8, z + 120, z + 160, W);
+  },
+  desk(p, t, z) {
+    const w = p.w / 2, d = p.d / 2, top = z + p.h;
+    t.box(-w, w, -d, d, top - 28, top, M, true);
+    for (const s of [-w + 25, w - 25]) for (const y of [-d + 25, d - 25]) t.box(s - 15, s + 15, y - 15, y + 15, z, top - 28, S);
+    if (p.w > 900 && p.d < 1000) t.box(w - 440, w - 45, -d + 40, d - 40, z + 60, top - 32, W, true);
+    if (p.d < 1000) t.box(-w + 40, w - 40, -d + 15, -d + 27, z + 300, top - 28, W);
+  },
+  cabinet(p, t, z) {
+    const w = p.w / 2, d = p.d / 2, h = p.h, n = Math.max(1, Math.round(p.w / 450));
+    t.box(-w, w, -d, d - 18, z, z + h, W, true);
+    if (p.d < 130) return; // ついたて
+    for (let i = 0; i < n; i++) {
+      const a = -w + 6 + ((p.w - 12) * i) / n, b = a + (p.w - 12) / n - 5, parts = h > 1300 ? [[z + 40, z + h * 0.45], [z + h * 0.45 + 6, z + h - 8]] : [[z + 30, z + h - 8]];
+      for (const [z0, z1] of parts) {
+        t.box(a, b, d - 18, d, z0, z1, W, true);
+        const s = i % 2 ? a + 30 : b - 30;
+        t.box(s - 6, s + 6, d, d + 14, (z0 + z1) / 2 - 50, (z0 + z1) / 2 + 50, S);
+      }
+    }
+  },
+  chair(p, t, z) {
+    const r = Math.min(p.w, p.d, 560) / 2, seat = z + Math.min(440, p.h * 0.55), up = z + p.h;
+    t.loft([[t.round(-r * 0.8, r * 0.8, -r * 0.75, r * 0.85, 50), seat - 50], [t.round(-r * 0.85, r * 0.85, -r * 0.8, r * 0.9, 60), seat]], B, { top: true, bottom: true });
+    if (p.h > 550) t.box(-r * 0.72, r * 0.72, -r * 0.92, -r * 0.78, seat + 90, up, B, true);
+    if (p.h > 550) t.tube([[0, -r * 0.4, seat - 30], [0, -r * 0.95, seat - 10], [0, -r * 0.95, seat + 140]], 12, D);
+    t.tube([[0, 0, z + 70], [0, 0, seat - 50]], 22, S);
+    for (let i = 0; i < 5; i++) { const a = (i * 2 * Math.PI) / 5 + 0.3; t.tube([[0, 0, z + 80], [Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85, z + 55], [Math.cos(a) * r * 0.85, Math.sin(a) * r * 0.85, z]], 14, D); }
+  },
+  fridge(p, t, z) {
+    const w = p.w / 2, d = p.d / 2, h = p.h, s = z + (h > 1200 ? h * 0.38 : h * 0.98);
+    t.box(-w, w, -d, d - 50, z + 30, z + h, I, true);
+    t.box(-w + 20, w - 20, -d + 20, d - 70, z, z + 30, D);
+    for (const [a, b] of h > 1200 ? [[z + 40, s], [s + 8, z + h]] : [[z + 40, z + h]]) { t.box(-w, w, d - 45, d - 10, a, b, W, true); t.box(w - 60, w - 45, d - 10, d + 18, Math.max(a + 40, b - 420), b - 60 > a + 60 ? b - 60 : b - 20, S); }
+  },
+  sofa(p, t, z) {
+    const w = p.w / 2, d = p.d / 2, seat = z + Math.min(400, p.h * 0.62);
+    t.box(-w, w, -d, d, z + 60, seat, D, true);
+    t.box(-w + 10, w - 10, -d + 150, d, seat, seat + 40, S, true);
+    if (p.h > 500) t.box(-w, w, -d, -d + 150, seat, z + p.h, D, true);
+    for (const s of [-w + 60, w - 60]) for (const y of [-d + 60, d - 60]) t.box(s - 20, s + 20, y - 20, y + 20, z, z + 60, S);
+  },
+  device(p, t, z) {
+    const w = p.w / 2, d = p.d / 2;
+    t.box(-w, w, -d, d, z, z + p.h, I, true);
+    t.box(-w * 0.8, w * 0.8, d, d + 3, z + p.h * 0.72, z + p.h * 0.92, D);
+  },
   basin(p, t, z) {
     const c = CATALOG.basin, w = p.w / 2, d = p.d / 2, top = z + c.rim, r = Math.min(w, d) * 0.55, m = Math.max(28, p.d * 0.1);
     const out = (k, e) => t.round(-w * k, w * k, -d, -d + p.d * e, r * k, 6);
@@ -380,6 +561,25 @@ const SHAPES = {
     t.box(w * 0.7 - 10, w * 0.7 + 10, d + 14, d + 34, z + h * 0.35, z + h * 0.35 + 130, H);
   },
 };
+/** 差し込み口のプレート(LAN・電話・テレビ)。mark: 見分けの色 */
+function jack(p, t, z, mark, form) {
+  if (p.ceil) {
+    t.box(-35, 35, -60, 60, z - 9, z, W, true);
+    t.box(-9, 9, -8, 8, z - 11, z - 9, D);
+    t.box(-13, 13, 14, 20, z - 11, z - 9, mark);
+    return;
+  }
+  const a = -p.d / 2, f = a + 8;
+  t.box(-35, 35, a, f, z - 60, z + 60, W, true);
+  t.box(-17, 17, f, f + 2.5, z - 20, z + 20, I, true);
+  if (form === "round") {
+    t.tube([[0, f, z], [0, f + 12, z]], 6, H);
+    t.box(-13, 13, f + 2.5, f + 3.5, z + 10, z + 15, mark);
+  } else {
+    t.box(-8, 8, f + 2.5, f + 3.2, z - 9, z + 6, D);
+    t.box(-13, 13, f + 2.5, f + 3.5, z + 10, z + 15, mark);
+  }
+}
 /** 点の輪に沿った、細い管(閉じた輪)。 */
 function out3(t, pts, r, mat) {
   t.ringTube(pts, r, mat);
@@ -414,6 +614,10 @@ export function placeEquip(e, { ceiling = 2700, duct = 2950, floor = 0 } = {}) {
   if (e.type === "gheater") return { z0: floor + c.z, h: e.w > 420 && /24号|32号/.test(e.info?.name ?? "") ? c.h : c.small };
   if (e.type === "hood") return e.info?.cls === "bench" ? { z0: floor, type: "bench" } : { z0: floor, h: Math.min(c.h, ceiling - 50) };
   if (e.type === "hydrant") return { z0: floor + c.z, h: c.h };
+  if (e.ceil || ["light", "speaker", "sensor", "motion", "wap"].includes(e.type)) return { z0: ceiling, ceil: true };
+  if (PLATES.has(e.type) || e.type === "gascock") return { z0: floor + (e.z ?? c.z) };
+  if (e.type === "labsink") return { z0: floor, h: c.h };
+  if (FURNITURE.has(e.type)) return { z0: floor, h: e.h ?? c.h };
   return { z0: floor };
 }
 export { equipName };

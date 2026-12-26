@@ -7,7 +7,7 @@
 import { readLegend, readRefSizes, readTexts, copper, symbolReader } from "./mep-symbols.js";
 import { liquidFor, odOf, PIPE_OD, PIPE_SYSTEMS } from "./pipe-systems.js";
 export { odOf, PIPE_OD, PIPE_SYSTEMS };
-const NOT_PIPE = /立上|立下|文字|名称|器具|機器|機番|記号|凡例|シンボル|ハッチ|hatch|寸法|ダクト|duct|据付|湯器/i;
+const NOT_PIPE = /立上|立下|文字|名称|器具|機器|機番|記号|凡例|シンボル|ハッチ|hatch|寸法|ダクト|duct|据付|湯器|溝|側溝|竪樋|縦樋|樋|目皿|配線|ケーブル|電気|電灯|弱電/i;
 
 export function systemOf(name) {
   if (!name || NOT_PIPE.test(name)) return null;

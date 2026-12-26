@@ -75,10 +75,11 @@ export function readLegend(texts) {
   return map.size >= 2 || (map.size === 1 && texts.some((t) => /凡\s*例/.test(t.s))) ? { map, at } : { map: new Map(), at: [] };
 }
 
-/** 線の途中の文字 → 系統を決める関数。legends: 使う順に並べた凡例。 */
-export function symbolReader(legends = []) {
+/** 線の途中の文字 → 系統を決める関数。legends: 使う順に並べた凡例。common: 凡例にない文字を、よく使う記号の意味で読むか。 */
+export function symbolReader(legends = [], common = true) {
   return (s) => {
     for (const m of legends) if (m.has(s)) return m.get(s);
+    if (!common) return null;
     if (DUCTS[s]) return ductSystem(s);
     return COMMON[s] ? pipeSystem(COMMON[s]) : null;
   };

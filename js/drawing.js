@@ -135,11 +135,27 @@ export function buildModel(dxf, header = null) {
     writeLayer: wl && wl.key !== null ? { key: wl.key, color: wl.color ?? 7 } : null,
     initiallyHidden,
     writeGroup: Number.isInteger(header?.write_layer_group) ? header.write_layer_group : null,
-    writeScale: header?.layer_groups?.[header?.write_layer_group]?.scale > 0 ? header.layer_groups[header.write_layer_group].scale : null,
+    writeScale: scaleOf(header, groups),
     layerCount: groups.reduce((n, g) => n + g.layers.filter((l) => l.count > 0).length, 0),
     typeCounts,
     unsupported: dxf.unsupported_entities ?? [],
   };
+}
+
+/** 図面の縮尺(分母): 書込グループの縮尺。書込グループが 1/1 のまま、ほとんどの図形が別の縮尺のグループにある図面は、その縮尺。 */
+function scaleOf(header, groups) {
+  const src = header?.layer_groups, own = src?.[header?.write_layer_group]?.scale;
+  if (!(own > 0)) return null;
+  if (own !== 1) return own;
+  const n = new Map();
+  let all = 0;
+  src.forEach((g, i) => {
+    const k = groups[i]?.layers.reduce((q, l) => q + l.count, 0) ?? 0;
+    all += k;
+    if (g.scale > 0) n.set(g.scale, (n.get(g.scale) ?? 0) + k);
+  });
+  const [top, k] = [...n].sort((p, q) => q[1] - p[1])[0] ?? [1, 0];
+  return top >= 5 && k > all * 0.6 ? top : own;
 }
 
 /**

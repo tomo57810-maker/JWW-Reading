@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { recognizePipes } from "../js/pipe-recognize.js";
 import { recognizeEquip } from "../js/mep-equip.js";
 import { equipClass, readEquipTable, readLegend, readTexts, symbolReader } from "../js/mep-symbols.js";
-import { buildMep, mergeMep } from "../js/mep-build.js";
-import { chooseMep, mepKindOf } from "../js/mep-set.js";
+import { buildMep, categoryOf, mergeMep } from "../js/mep-build.js";
+import { chooseMep, mepKindOf, readMepPlan, readMepSheet } from "../js/mep-set.js";
+import { recognizeElec } from "../js/elec-equip.js";
 import { floorsOf } from "../js/building-set.js";
 import { buildEquip, EQUIP_TYPES, placeEquip } from "../js/equip3d.js";
 import { buildScene, describePart, isValidPart } from "../js/parts3d.js";
@@ -90,7 +91,7 @@ test("何枚もの図面を合わせる: 同じ管・同じ器具は1つにし�
 test("使う設備図を選ぶ: 同じ階・改修後の平面図と、機器表・凡例", () => {
   const names = ["M08_(改修後)_(空調換気)機器表(1).jww", "M20_(改修後)_(換気)1~2階平面図.jww", "M21_(改修後)_(換気)3~4階平面図.jww", "M23_(改修後)_(換気)7~R階平面図.jww", "M35_(改修後)_(衛生)凡例､系統図.jww", "M46_(改修後)_(ｶﾞｽ)1~2階平面図.jww", "M24_(改修後)_(計装)1~2階平面図.jww", "M58_(改修前)_(換気)1~2階平面図.jww", "A-31_1・2階平面詳細図.jww"];
   const use = chooseMep(names.map((name) => ({ name })), { floors: new Set([1, 2]), phase: "after" }, "M13.jww");
-  assert.deepEqual(use.map((u) => [u.kind, u.file.name.slice(0, 3)]), [["table", "M08"], ["legend", "M35"], ["plan", "M20"], ["plan", "M46"]]);
+  assert.deepEqual(use.map((u) => [u.kind, u.file.name.slice(0, 3)]), [["table", "M08"], ["legend", "M35"], ["plan", "M20"], ["plan", "M46"], ["ctrl", "M24"]]);
   assert.deepEqual([...floorsOf("7~R階平面図")].sort((a, b) => a - b), [7, 99]);
   assert.equal(mepKindOf("A-31_1・2階平面詳細図.jww"), null);
 });
@@ -110,4 +111,59 @@ test("図形を動かすと、その記号から起こした機器も、一緒�
   assert.deepEqual(followers([p], box(50, 0, 60, 10), 100), []);
   const q = movePart(p, { cx: 0, cy: 0, dx: 3, dy: 0, theta: Math.PI / 2, s: 1 });
   assert.deepEqual([q.at, q.rot], [[-2, 5], 90]);
+});
+
+const C = (x, y, r, layer = "記号") => ({ type: "CIRCLE", layer, color: 7, center_x: x, center_y: y, radius: r });
+const W4 = (x0, y0, x1, y1) => [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]].map(([a, b, c, d]) => ({ x1: a, y1: b, x2: c, y2: d, thick: 150, openings: [] }));
+
+test("図面の種類: 電気図・計装図・プロット図を、設備の平面図と分ける", () => {
+  const k = (s) => mepKindOf(`${s}.jww`);
+  assert.deepEqual(["コンセント設備 1・2階平面図", "弱電(TEL・TV・情報)設備 3・4階平面図", "(計装)1~2階平面図", "1階天井プロット図", "2階床壁プロット図", "(空調)1~2階平面図", "物品配置図"].map(k), ["elec", "elec", "ctrl", "plot", "plot", "plan", "plot"]);
+  assert.deepEqual(["電灯コンセント設備 凡例", "拡声設備_凡例・系統図", "照明器具姿図", "(空調)配管系統図", "1階平面詳細図"].map(k), [null, null, null, null, null]);
+  assert.equal(k("(衛生)凡例、系統図"), "legend");
+});
+
+test("電気図・プロット図からは、配管を作らない(同じ線でも、設備の平面図なら配管)", () => {
+  const e = [...LEGEND, ...pipe("R", 0, 100, 0, 3), ...pipe("D", 0, 100, 20, 4)], names = new Map([["配管図", "作図"]]), read = (title) => readMepPlan({ entities: e, scale: 100, names, title, walls: W4(-10, -20, 110, 60) }).nets.length;
+  assert.equal(read("(空調)1階平面図.jww"), 2);
+  assert.deepEqual(["コンセント設備 1階平面図.jww", "1階天井プロット図.jww", "(計装)1階平面図.jww"].map(read), [0, 0, 0]);
+});
+
+test("電気の記号: LAN・リモコン・照明・家具を読み、壁の物は、壁の面に付ける", () => {
+  const walls = W4(0, 0, 100, 80), lan = [C(50, 78, 1.5), { ...T("L", 49.4, 77.2, 1.6) }];
+  const [p] = recognizeElec(lan, { scale: 100, walls });
+  assert.equal(p.type, "lan");
+  assert.ok(Math.abs(p.y - (8000 - 75)) < 20 && Math.abs(Math.abs(p.rot) - 180) < 1); // 上の壁の、部屋側の面。前は下向き
+  const r = recognizeElec([...box(1.2, 40, 4.2, 43), T("R", 2.2, 40.7, 1.6)], { scale: 100, walls, only: "remote" });
+  assert.deepEqual(r.map((o) => [o.type, o.of, o.z]), [["remote", "ac", 1300]]);
+  const lamp = (x, y) => box(x, y, x + 12.5, y + 1.5), lamps = [lamp(20, 20), lamp(50, 20), lamp(20, 50), lamp(50, 50)].flat();
+  assert.deepEqual([recognizeElec(lamps, { scale: 100, walls, lamps: true }).length, recognizeElec(lamps, { scale: 100, walls }).length], [4, 0]);
+  const desk = [...box(30, 30, 42, 37), T("事務机", 33, 35, 1), T("W1200", 33, 33.65, 1), T("D700", 33, 32.3, 1), T("H700", 33, 30.95, 1)], [d] = recognizeElec(desk, { scale: 100, walls });
+  assert.deepEqual([d.type, d.w, d.d, d.h], ["desk", 1200, 700, 700]);
+});
+
+test("新しい種類(実験用流し・コンセント・リモコン・家具)も、3Dの形になり、まとまりに分かれる", () => {
+  const types = { labsink: "equip", gascock: "equip", outlet: "elec", lan: "elec", remote: "elec", switch: "elec", light: "elec", labbench: "furn", desk: "furn", chair: "furn" };
+  const list = Object.keys(types).map((type, i) => ({ type, x: i * 3000, y: 0, rot: 0, w: 600, d: 600, ...(type === "remote" ? { of: "ac" } : {}) }));
+  const { equips } = buildMep({ nets: [], equips: list }, { scale: 100, zOf: () => 0 });
+  assert.deepEqual(Object.fromEntries(equips.map((p) => [p.type, categoryOf(p)])), types);
+  assert.ok(equips.every((p, i) => isValidPart({ ...p, id: String(i) })));
+  assert.equal(equips.find((p) => p.type === "outlet").z0, 300);
+});
+
+test("1枚の中に、記号のない下図の写しがあるとき: 記号のある方を、いまの図面の位置に合わせる", () => {
+  const cols = [0, 70, 140, 210].flatMap((x) => [0, 80].map((y) => ({ poly: [[x - 4, y - 4], [x + 4, y - 4], [x + 4, y + 4], [x - 4, y + 4]] }))), rooms = ["101", "102", "103", "104", "105"];
+  const plan = (dx, dy) => [...cols.flatMap((c) => c.poly.map(([x, y], i) => L(x + dx, y + dy, c.poly[(i + 1) % 4][0] + dx, c.poly[(i + 1) % 4][1] + dy, "柱"))), ...rooms.map((s, i) => T(s, 20 + i * 40 + dx, (i % 2 ? 15 : 70) + dy))];
+  const lan = (dx, dy) => [C(30 + dx, 78 + dy, 1.5), T("L", 29.4 + dx, 77.2 + dy, 1.6)];
+  const base = { walls: W4(0, 0, 210, 80), columns: cols }, model = { entities: [...plan(1000, 0), ...plan(0, 500), ...lan(0, 500)], writeScale: 100, groups: [] };
+  const r = readMepSheet("コンセント設備 1階平面図.jww", model, { base, scale: 100, baseTexts: rooms.map((s, i) => ({ s, x: (20 + i * 40) * 100, y: i % 2 ? 1500 : 7000 })), books: [] });
+  assert.deepEqual([r.lost ?? false, r.kind, r.nets.length, r.equips.map((e) => e.type)], [false, "elec", 0, ["lan"]]);
+  assert.ok(Math.abs(r.equips[0].x - 3000) < 80 && r.equips[0].y > 7000 && r.equips[0].y < 8100);
+});
+
+test("設計図とプロット図の両方にある機器は、少しずれていても1つにする。プロット図にだけある物は残す", () => {
+  const ac = (x) => ({ type: "ac4", x, y: 0, w: 950, d: 950, rot: 0 }), at = (m) => m.equips.map((e) => [e.type, e.x]);
+  const plan = { name: "M13", kind: "plan", nets: [], equips: [ac(0), ac(6000)] }, plot = { name: "天井プロット", kind: "plot", nets: [], equips: [ac(1800), ac(6000), ac(14000), { type: "light", x: 500, y: 0, w: 1250, d: 150, rot: 0 }] };
+  assert.deepEqual(at(mergeMep([plan, plot], 100)), [["ac4", 0], ["ac4", 6000], ["ac4", 14000], ["light", 500]]);
+  assert.deepEqual(at(mergeMep([plot, plan], 100)), [["ac4", 1800], ["ac4", 6000], ["ac4", 14000], ["light", 500]]); // プロット図を開いているとき
 });

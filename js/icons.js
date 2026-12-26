@@ -49,6 +49,7 @@ const ICONS = {
   xray: p("M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6z") + `<circle cx="12" cy="12" r="2.600"/>`,
   ceil: p("M4 6h16v4H4z", ' fill="currentColor" fill-opacity=".25"') + p("M6 10v10M18 10v10"),
   plan: p("M3 15l9-4 9 4-9 4z") + p("M8 13l8.500 4M12 11v0"),
+  layers3: p("M12 3.500 21 8l-9 4.500L3 8z") + p("M3 12.500l9 4.500 9-4.500") + p("M3 16.700l9 4.500 9-4.500"),
   parts: p("M9 6h11M9 12h11M9 18h11") + d(5, 6) + d(5, 12) + d(5, 18),
   speed: p("M4 17a8.500 8.500 0 1 1 16 0") + p("M12 15l4-5") + d(12, 15),
   color: `<circle cx="9" cy="9.500" r="5"/><circle cx="15" cy="9.500" r="5"/><circle cx="12" cy="14.500" r="5"/>`,

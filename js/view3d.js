@@ -14,7 +14,7 @@ const FITTING = {
 };
 // 機器・衛生器具・ダクトの色と質感
 const EQUIP = {
-  eqWhite: [[238, 240, 241], 0.5, 0], eqCeramic: [[250, 250, 248], 0.12, 0], eqSteel: [[176, 184, 192], 0.42, 0.2], eqDark: [[62, 68, 76], 0.7, 0], eqIvory: [[214, 208, 190], 0.55, 0], eqSus: [[190, 196, 203], 0.28, 0.25],
+  eqLamp: [[255, 251, 232], 0.4, 0], eqGreen: [[52, 168, 92], 0.45, 0], eqWood: [[196, 170, 134], 0.6, 0], eqWhite: [[238, 240, 241], 0.5, 0], eqCeramic: [[250, 250, 248], 0.12, 0], eqSteel: [[176, 184, 192], 0.42, 0.2], eqDark: [[62, 68, 76], 0.7, 0], eqIvory: [[214, 208, 190], 0.55, 0], eqSus: [[190, 196, 203], 0.28, 0.25],
   eqChrome: [[205, 211, 218], 0.12, 0.35], eqGlass: [[150, 205, 235], 0.1, 0], eqMirror: [[176, 206, 222], 0.05, 0.3], eqRed: [[206, 40, 34], 0.45, 0], eqBlue: [[40, 110, 200], 0.45, 0], eqYellow: [[232, 184, 30], 0.45, 0],
 };
 const isEquip = (kind) => Object.hasOwn(EQUIP, kind);
@@ -281,7 +281,7 @@ export class View3D {
       const clear = isGlass(g.kind), fit = FITTING[g.kind] ?? EQUIP[g.kind] ?? (g.kind === "duct" ? [null, 0.38, 0.15] : null), glass = g.kind === "eqGlass", flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
       const mat = flat ? new T.MeshBasicMaterial({ color: low ? 0xdcd5c0 : 0xe9e6da, side: T.BackSide }) : g.kind === "ceilingStep" ? new T.MeshBasicMaterial({ color: 0xcfc7ae, side: T.DoubleSide }) : new T.MeshStandardMaterial({
         color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
-        ...(g.kind === "eqWhite" || g.kind === "eqCeramic" ? { emissive: 0xffffff, emissiveIntensity: 0.16 } : {}), // 天井の機器を下から見ても、白く見えるように
+        ...(g.kind === "eqWhite" || g.kind === "eqCeramic" ? { emissive: 0xffffff, emissiveIntensity: 0.16 } : g.kind === "eqLamp" ? { emissive: 0xfff6d8, emissiveIntensity: 0.75 } : {}), // 天井の機器を下から見ても、白く見えるように
         roughness: g.kind === "pipe" ? 0.45 : fit ? fit[1] : clear ? 0.15 : 0.9, metalness: fit ? fit[2] : 0, transparent: clear || glass, opacity: glass ? 0.32 : 1, depthWrite: !clear && !glass,
         polygonOffset: !isPipe(g.kind), polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
       });

@@ -10,7 +10,7 @@ const CEILING = new Set(["ac4", "ac1", "acH", "acW", "acD", "heu", "heuC", "fan"
 const mid = (a, b) => (a + b) / 2;
 
 /** 図形を、場所で引ける形にまとめる。 */
-class Field {
+export class Field {
   constructor(entities, scale, isVisible) {
     this.segs = [];
     this.circles = [];
@@ -66,11 +66,11 @@ class Field {
   }
 }
 
-const boxOf = (x0, y0, x1, y1) => ({ x0, y0, x1, y1, w: x1 - x0, h: y1 - y0, cx: mid(x0, x1), cy: mid(y0, y1) });
-const within = (b, x, y, pad = 0) => x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad;
+export const boxOf = (x0, y0, x1, y1) => ({ x0, y0, x1, y1, w: x1 - x0, h: y1 - y0, cx: mid(x0, x1), cy: mid(y0, y1) });
+export const within = (b, x, y, pad = 0) => x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad;
 
 /** 4つの角がつながった四角(縦横に平行なもの)。 */
-function findRects(f) {
+export function findRects(f) {
   const out = [], seen = new Set();
   const other = (q) => (q.end === 1 ? [q.s.x2, q.s.y2] : [q.s.x1, q.s.y1]);
   for (const s of f.segs) {
@@ -87,6 +87,32 @@ function findRects(f) {
       if (seen.has(k)) continue;
       seen.add(k);
       out.push({ ...boxOf(x0, y, x1, y1), layer: s.layer, color: s.color });
+    }
+  }
+  return out;
+}
+
+/** 角が離れている(丸めてある)四角。向かい合う、同じ長さの2本の横線と、その両端の縦線から。 */
+function looseRects(f, min = 480, max = 1750, low = min, high = max) {
+  const out = [], by = new Map(), vs = new Map(), seen = new Set(), push = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
+  for (const s of f.segs) {
+    if (s.dir === "h" && s.len > min && s.len < max) push(by, `${Math.round(Math.min(s.x1, s.x2) / 15)}|${Math.round(s.len / 15)}`, s);
+    else if (s.dir === "v" && s.len > 60 && s.len < high) push(vs, Math.round(s.x1 / 30), s);
+  }
+  const side = (x, y0, y1) => {
+    let n = 0;
+    for (const i of [-1, 0, 1]) for (const v of vs.get(Math.round(x / 30) + i) ?? []) if (Math.abs(v.x1 - x) < 26 && Math.min(v.y1, v.y2) > y0 - 8 && Math.max(v.y1, v.y2) < y1 + 8) n += v.len;
+    return n > (y1 - y0) * 0.27; // ほかの物の下に隠れて、線が切れていることもある
+  };
+  for (const [k, l] of by) {
+    const [i, j] = k.split("|").map(Number), more = [];
+    for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) more.push(...(by.get(`${i + a}|${j + b}`) ?? []));
+    if (more.length > 60) continue; // 天井板の目地など、同じ線が並ぶ所
+    for (const s of l) for (const q of more) {
+      const h = q.y1 - s.y1, x0 = Math.min(s.x1, s.x2);
+      if (h < low || h > high || q.layer !== s.layer || !side(x0, s.y1, q.y1) || !side(x0 + s.len, s.y1, q.y1)) continue;
+      const b = boxOf(x0, s.y1, x0 + s.len, q.y1), key = [b.x0, b.y0, b.x1, b.y1].map((v) => Math.round(v / 30)).join();
+      if (!seen.has(key)) seen.add(key), out.push(b);
     }
   }
   return out;
@@ -158,7 +184,7 @@ function sideCover(b, path) {
     return n / (nx ? b.h : b.w);
   });
 }
-const angleOf = (fx, fy) => Math.round((Math.atan2(-fx, fy) * 180) / Math.PI);
+export const angleOf = (fx, fy) => Math.round((Math.atan2(-fx, fy) * 180) / Math.PI);
 
 /** 輪郭の、端から t(0〜1)の所の幅。axis 0: 横に進む。 */
 function widthAt(path, b, axis, t) {
@@ -207,8 +233,8 @@ const overlap = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0
  *   nets: 読み取った配管・ダクト(recognizePipes の nets。用紙mm)。walls: 読み取った壁(用紙mm)。table: 機器表(記号 → 種類・形式・能力)
  * 戻り値: [{ type, x, y(中心), rot, w(幅), d(奥行), key(ACP-101 など), info(機器表の行), … }](実寸mm)
  */
-export function recognizeEquip(entities, { scale = 100, isVisible = () => true, names = new Map(), nets = [], walls = [], table = new Map(), bounds = null } = {}) {
-  const f = new Field(entities, scale, isVisible), rects = findRects(f), loops = findLoops(f), texts = readTexts(entities, scale, isVisible);
+export function recognizeEquip(entities, { scale = 100, isVisible = () => true, names = new Map(), nets = [], walls = [], table = new Map(), bounds = null, field = null, plot = false } = {}) {
+  const f = field ?? new Field(entities, scale, isVisible), rects = (f.rects ??= findRects(f)), loops = findLoops(f), texts = readTexts(entities, scale, isVisible);
   const out = [], K = scale;
   const layerName = (k) => names.get(k) ?? String(k ?? "");
   const put = (b, o) => {
@@ -245,6 +271,7 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
   const big = [...rects].sort((a, b) => b.w * b.h - a.w * a.h);
 
   // ---- 天井の機器 ----
+  if (plot && plot !== "floor") plotCeiling();
   for (const b of big) {
     const L = Math.max(b.w, b.h), W = Math.min(b.w, b.h);
     if (W < 180 || L > 2600) continue;
@@ -263,7 +290,7 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     if (W >= 520 && L <= 1200 && W / L > 0.88 && free(b, true) && insideBuilding(b.cx, b.cy)) {
       const inn = innerOf(b), core = inn.find((r) => Math.hypot(r.cx - b.cx, r.cy - b.cy) < 60 && r.w / b.w > 0.4 && r.w / b.w < 0.8 && Math.abs(r.w - r.h) < 80);
       const slots = inn.filter((r) => Math.min(r.w, r.h) < 160 && Math.max(r.w, r.h) > b.w * 0.35).length;
-      if (core && slots >= 3 && !diagonals(core)) {
+      if (core && slots >= 3 && !diagonals(core) && !plot) {
         put(b, { type: "ac4" });
         continue;
       }
@@ -308,11 +335,11 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
         put(b, { type: "cfan" });
         continue;
       }
-      if (n && (core ? duct.length || L <= 700 : duct.length) && !hasRound(core ?? b)) {
+      if (!plot && n && (core ? duct.length || L <= 700 : duct.length) && !hasRound(core ?? b)) {
         put(b, { type: "grille", way: n === 2 ? "SA" : "RA", sys: duct[0]?.sys.sym ?? null, face: core ? [core.w, core.h] : [b.w * 0.8, b.h * 0.8] });
         continue;
       }
-      if (n === 2 && !core && W / L > 0.95 && W >= 280 && L <= 620 && insideBuilding(b.cx, b.cy) && !hasRound(b)) put(b, { type: "hatch" });
+      if (!plot && n === 2 && !core && W / L > 0.95 && W >= 280 && L <= 620 && insideBuilding(b.cx, b.cy) && !hasRound(b)) put(b, { type: "hatch" });
     }
   }
   function hasRound(b) {
@@ -333,13 +360,85 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     return [hi, lo];
   }
   // 建物の中か(上下左右の4方向のうち、3方向以上に壁がある)
-  function insideBuilding(x, y) {
+  function insideBuilding(x, y, need = 3) {
     if (!walls.length) return true;
     const n = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => walls.some((w) => {
       const x1 = w.x1 * K, y1 = w.y1 * K, x2 = w.x2 * K, y2 = w.y2 * K;
       return dx ? Math.min(y1, y2) <= y && Math.max(y1, y2) >= y && Math.max(y1, y2) - Math.min(y1, y2) > 1 && (mid(x1, x2) - x) * dx > 0 : Math.min(x1, x2) <= x && Math.max(x1, x2) >= x && Math.max(x1, x2) - Math.min(x1, x2) > 1 && (mid(y1, y2) - y) * dy > 0;
     }));
-    return n.filter(Boolean).length >= 3;
+    return n.filter(Boolean).length >= need;
+  }
+
+  /** プロット図(CADの機器の図形): 角を落とした四角=天井カセット、短い口の付いた四角=全熱交換器・ファン、「VS300□」などの制気口。 */
+  function plotCeiling() {
+    const slant = (b) => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].filter(([x, y]) => near2(b, x, y).length).length;
+    const near2 = (b, x, y) => f.inside(boxOf(Math.min(x, b.cx), Math.min(y, b.cy), Math.max(x, b.cx), Math.max(y, b.cy))).filter((s) => !s.dir && s.len > 60 && s.len < 330 && Math.abs(Math.abs(s.x1 - s.x2) - Math.abs(s.y1 - s.y2)) < s.len * 0.2 && Math.abs(mid(s.x1, s.x2) - x) < b.w * 0.24 && Math.abs(mid(s.y1, s.y2) - y) < b.h * 0.24);
+    const frames = [...big, ...looseRects(f)].sort((p, q) => q.w * q.h - p.w * p.h);
+    // 全熱交換器(天井カセット形): 同じ中心の、向きのちがう2つの四角
+    for (const b of frames) {
+      if (b.w < 450 || b.h < 450 || Math.max(b.w, b.h) > 1700) continue;
+      const q = frames.find((r) => Math.hypot(r.cx - b.cx, r.cy - b.cy) < 40 && ((r.w > b.w + 60 && r.h < b.h - 60) || (r.w < b.w - 60 && r.h > b.h + 60)) && Math.max(r.w, r.h) < 1700 && Math.min(r.w, r.h) > 420);
+      if (!q || !free(b, true)) continue;
+      const [body, face] = Math.max(b.w, b.h) >= Math.max(q.w, q.h) ? [b, q] : [q, b], wide = body.w >= body.h;
+      put(body, { type: "heuC", rot: wide ? 0 : 90, w: Math.max(body.w, body.h), d: Math.min(body.w, body.h), panel: wide ? [face.w, face.h] : [face.h, face.w] }).box = boxOf(Math.min(b.x0, q.x0), Math.min(b.y0, q.y0), Math.max(b.x1, q.x1), Math.max(b.y1, q.y1));
+    }
+    for (const b of frames) {
+      const L = Math.max(b.w, b.h), W = Math.min(b.w, b.h);
+      if (L < 1050 && W > 700 && W / L > 0.95 && free(b, true) && slant(b) >= 3 && !diagonals(b)) put(b, { type: "ac4" });
+    }
+    // ダクトの口(先が細い、短い台形)。両側に2つずつなら全熱交換器、1つずつならストレートシロッコファン
+    const mouths = [];
+    for (const s of f.segs) {
+      if (!s.dir || s.len < 80 || s.len > 420) continue;
+      const h = s.dir === "h", [a, b] = (h ? s.x1 < s.x2 : s.y1 < s.y2) ? [[s.x1, s.y1], [s.x2, s.y2]] : [[s.x2, s.y2], [s.x1, s.y1]];
+      const legs = ([x, y], k) => f.at(x, y, 9).filter((q) => q.s !== s && !q.s.dir && q.s.len > 35 && q.s.len < 150).map((q) => (q.end === 1 ? [q.s.x2 - x, q.s.y2 - y] : [q.s.x1 - x, q.s.y1 - y])).map(([u, v]) => (h ? [u * k, v] : [v * k, u])).filter(([out, up]) => out > -2 && out < 45 && Math.abs(up) > 30);
+      const p = legs(a, -1)[0], q = legs(b, 1)[0];
+      if (!p || !q || Math.abs(p[1] - q[1]) > 12) continue;
+      const m = { x: mid(s.x1, s.x2), y: mid(s.y1, s.y2), h, up: -Math.sign(p[1]), base: Math.abs(p[1]) };
+      if (!mouths.some((o) => o.h === h && o.up === m.up && Math.hypot(o.x - m.x, o.y - m.y) < 30)) mouths.push(m);
+    }
+    const pairs = [];
+    for (const p of mouths) if (p.up > 0) for (const q of mouths) {
+      if (q.up > 0 || q.h !== p.h) continue;
+      const off = p.h ? Math.abs(p.x - q.x) : Math.abs(p.y - q.y), far = p.h ? p.y - q.y : p.x - q.x;
+      if (off < 60 && far > 450 && far < 1900) pairs.push({ p, q, h: p.h, c: p.h ? mid(p.x, q.x) : mid(p.y, q.y), hi: (p.h ? p.y : p.x) - p.base, lo: (p.h ? q.y : q.x) + q.base });
+    }
+    const spent = new Set(), rectOf = (o, c0, c1) => (o.h ? boxOf(c0, o.lo, c1, o.hi) : boxOf(o.lo, c0, o.hi, c1));
+    pairs.sort((a, b) => a.hi - a.lo - (b.hi - b.lo));
+    for (const a of pairs) for (const b of pairs) {
+      const gap = b.c - a.c;
+      if (a.h !== b.h || gap < 250 || gap > 1000 || Math.abs(a.hi - b.hi) > 40 || Math.abs(a.lo - b.lo) > 40 || [a.p, a.q, b.p, b.q].some((m) => spent.has(m))) continue;
+      const box = rectOf(a, a.c - 200, b.c + 200);
+      if (!free(box, true)) continue;
+      [a.p, a.q, b.p, b.q].forEach((m) => spent.add(m));
+      put(box, { type: "heu", rot: a.h ? 90 : 0, w: a.hi - a.lo, d: gap + 400 });
+    }
+    for (const a of pairs) {
+      if (spent.has(a.p) || spent.has(a.q)) continue;
+      const box = rectOf(a, a.c - 190, a.c + 190);
+      if (a.hi - a.lo > 1100 || out.some((o) => CEILING.has(o.type) && overlap(o.box, box) > 0)) continue;
+      put(box, { type: "fan", rot: a.h ? 0 : -90, w: 380, d: a.hi - a.lo });
+      spent.add(a.p).add(a.q);
+    }
+    // 制気口: 「VS300□」「GV600x200」「HS…」の文字の近くの四角
+    for (const t of texts) {
+      const m = t.s.match(/^(VHS|VS|HS|GVS|GV|KL|C2|E2|LD|BL)\s*-?\s*(\d{2,4})(?:\^?u?[□¨]|\s*[φx×X]\s*(\d{2,4})|$|\^)/);
+      if (!m || (bounds && !within(bounds, t.cx, t.cy))) continue;
+      const w = Number(m[2]), h = Number(m[3] ?? m[2]);
+      if (w < 75 || w > 1500) continue;
+      const gap = (b) => Math.hypot(Math.max(0, Math.abs(t.cx - b.cx) - (b.w + t.w) / 2), Math.max(0, Math.abs(t.cy - b.cy) - (b.h + t.h) / 2));
+      const b = rects.filter((q) => ((Math.abs(q.w - w) < 25 && Math.abs(q.h - h) < 25) || (Math.abs(q.h - w) < 25 && Math.abs(q.w - h) < 25)) && gap(q) < 420).sort((p, q) => gap(p) - gap(q))[0];
+      if (!b || out.some((o) => o.type === "grille" && Math.hypot(o.x - b.cx, o.y - b.cy) < 60)) continue;
+      const box = rects.filter((q) => within(b, q.cx, q.cy, -Math.min(b.w, b.h) * 0.4) && q.w > b.w + 20 && q.h > b.h + 20 && q.w < b.w + 330 && q.h < b.h + 330).sort((p, q) => q.w - p.w)[0] ?? b;
+      put(box, { type: "grille", way: /^(VHS|VS|C2|E2)$/.test(m[1]) ? "SA" : "RA", face: [b.w, b.h] });
+    }
+    // 点検口: 四角の中に、上を向いた三角
+    for (const b of big) {
+      const w = b.w, tri = [[b.x0, b.y0, b.cx, b.y1, b.x1, b.y0], [b.x0, b.y1, b.cx, b.y0, b.x1, b.y1], [b.x0, b.y0, b.x1, b.cy, b.x0, b.y1], [b.x1, b.y0, b.x0, b.cy, b.x1, b.y1]];
+      if (w < 280 || w > 640 || Math.abs(b.h - w) > 20 || !free(b, true)) continue;
+      if (texts.some((t) => within(b, t.cx, t.cy))) continue; // 「E」のあるものは、誘導灯
+      if (tri.some((q) => link(q[0], q[1], q[2], q[3]) && link(q[4], q[5], q[2], q[3]))) put(b, { type: "hatch" });
+    }
   }
 
   // 細かく描いた室内機(四角がきれいに閉じていないもの): 機器のレイヤの線のかたまりに、冷媒・ドレンの管が触れている
@@ -349,6 +448,8 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     const wide = g.w >= g.h, [hi, lo] = wallSides(g, wide);
     put(g, { type: W < 330 ? "acW" : "acH", rot: wide ? (hi < lo ? 180 : 0) : hi < lo ? 90 : -90, w: L, d: W });
   }
+
+  if (plot === "ceiling") return finish();
 
   // ---- 屋外の機器 ----
   const packs = [];
@@ -364,6 +465,32 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     // 後ろは、建物の壁に近いほう
     const back = hi === lo ? 0 : hi < lo ? 1 : -1;
     put(body, { type: "outdoor", rot: wide ? (back > 0 ? 180 : 0) : back > 0 ? 90 : -90, w: Math.max(body.w, body.h), d: Math.min(body.w, body.h) });
+  }
+
+  if (plot) plotFloor();
+  /** プロット図の、床・壁の機器: バルコニーに並ぶ室外機、「16号」の給湯器、「ドラフトチャンバー」と書いた四角。 */
+  function plotFloor() {
+    const turned = { segs: f.segs.map((s) => ({ ...s, x1: s.y1, y1: s.x1, x2: s.y2, y2: s.x2, dir: s.dir === "h" ? "v" : s.dir === "v" ? "h" : "" })) };
+    const packs = [...looseRects(f, 700, 1150, 270, 430), ...looseRects(turned, 700, 1150, 270, 430).map((b) => boxOf(b.y0, b.x0, b.y1, b.x1))].sort((p, q) => q.w * q.h - p.w * p.h);
+    for (const b of packs) {
+      if (insideBuilding(b.cx, b.cy, 4) /* バルコニーは、左右に仕切りの壁があるので、4方向とも壁のときだけ、屋内 */ || !free(b) || f.inside(b, 60).length < 12) continue;
+      const wide = b.w >= b.h, [hi, lo] = wallSides(b, wide);
+      if (Math.min(hi, lo) > 2500) continue;
+      put(b, { type: "outdoor", rot: wide ? (hi < lo ? 180 : 0) : hi < lo ? 90 : -90, w: Math.max(b.w, b.h), d: Math.min(b.w, b.h) });
+    }
+    for (const t of texts) {
+      if (/^\d{2}号$/.test(t.s)) {
+        const g = clusters(f.inside(boxOf(t.cx - 900, t.cy - 900, t.cx + 900, t.cy + 900)).filter((s) => s.len < 520 && s.dir), 14).filter((q) => Math.max(q.w, q.h) > 330 && Math.max(q.w, q.h) < 640 && Math.min(q.w, q.h) > 120 && Math.min(q.w, q.h) < 340).sort((p, q) => Math.hypot(p.cx - t.cx, p.cy - t.cy) - Math.hypot(q.cx - t.cx, q.cy - t.cy))[0];
+        if (!g || !free(g)) continue;
+        const wide = g.w >= g.h, [hi, lo] = wallSides(g, wide);
+        put(g, { type: "gheater", rot: wide ? (hi < lo ? 180 : 0) : hi < lo ? 90 : -90, w: Math.max(g.w, g.h), d: Math.min(g.w, g.h), tag: t.s, info: { cls: "gheater", name: t.s } });
+      } else if (/^(ドラフト|ヒュームフード)/.test(t.s)) {
+        const b = big.filter((q) => within(q, t.cx, t.cy) && Math.max(q.w, q.h) >= 800 && Math.max(q.w, q.h) <= 2700 && Math.min(q.w, q.h) >= 500 && Math.min(q.w, q.h) <= 1300).at(-1);
+        if (!b || !free(b)) continue;
+        const v = wallSides(b, true), u = wallSides(b, false), side = v.concat(u).indexOf(Math.min(...v, ...u)), face = [[0, -1], [0, 1], [-1, 0], [1, 0]][side] ?? [0, 1];
+        put(b, { type: "hood", rot: angleOf(...face), w: face[0] ? b.h : b.w, d: face[0] ? b.w : b.h, desk: texts.some((q) => /卓上/.test(q.s) && within(b, q.cx, q.cy)) });
+      }
+    }
   }
 
   // ---- 給湯器・実験台など(四角の中に丸) ----
@@ -421,6 +548,8 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     }
   }
 
+  for (const o of out) if (o.type === "sink") Object.assign(o, sinkKind(o));
+
   // ---- 便器・洗面器 ----
   const shapes = loops.map((l) => ({ l, fix: fixtureOf(l, f) })).filter((q) => q.fix).sort((p, q) => q.l.w * q.l.h - p.l.w * p.l.h);
   for (const { l, fix } of shapes) {
@@ -434,6 +563,8 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
       put(l, { type: "toilet", rot: angleOf(...face), w: fix.w, d: fix.d, tank: Boolean(tank) });
       continue;
     }
+    // プロット図のいすは、小便器に似た形: 便器は、後ろが壁に付いている物だけ
+    if (plot && (fix.type === "urinal" || fix.type === "toilet") && Math.min(...wallSides(l, true).map((v) => v - l.h / 2), ...wallSides(l, false).map((v) => v - l.w / 2)) > 200) continue;
     put(l, fix);
   }
   // 洗面化粧台(線が切れ切れの記号): 壁から出る、同じ長さの2本の線の間に、鉢の曲線
@@ -450,6 +581,23 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     if (far > 260) continue;
     const back = s[0] < s[1] ? 1 : -1, face = v ? [0, -back] : [-back, 0];
     put(b, { type: "vanity", rot: angleOf(...face), w: v ? b.w : b.h, d: v ? b.h : b.w });
+  }
+
+  /** 実験用流し(開いた脚の、ステンレスの流し)か、台所の流し台か。①器具の記号と器具表 ②近くの文字 ③部屋の名前、の順に決める。 */
+  function sinkKind(o) {
+    const d = (t) => Math.hypot(t.x - o.x, t.y - o.y), tag = tags.filter((t) => t.box && d(t) < 1800 && table.has(t.key)).sort((p, q) => d(p) - d(q))[0], name = tag ? table.get(tag.key).name : "";
+    if (/流し/.test(name)) return { type: /実験/.test(name) ? "labsink" : "sink", sure: true, tag: tag.key };
+    const gap = (t) => Math.hypot(Math.max(0, Math.abs(t.cx - o.x) - t.w / 2), Math.max(0, Math.abs(t.cy - o.y) - t.h / 2));
+    const word = texts.filter((t) => /流し|キッチン/.test(t.s) && gap(t) < 1500).sort((p, q) => gap(p) - gap(q))[0];
+    if (word) return { type: /実験/.test(word.s) ? "labsink" : "sink", sure: true };
+    // 間に壁のない、いちばん近い部屋の名前
+    const cut = (t) => walls.some((w) => cross(o.x, o.y, t.cx, t.cy, w.x1 * K, w.y1 * K, w.x2 * K, w.y2 * K));
+    const room = texts.filter((t) => t.s.length < 16 && /(室|局|所|場|ホール|ラボ|lab)(\d{0,2}([\d-]{3,8})?|\(.*\))?$/i.test(t.s) && gap(t) < 9000).sort((p, q) => gap(p) - gap(q)).find((t) => !cut(t));
+    return { type: room && /実験|研究室|飼育|検査|培養|測定|分析|解剖|洗浄|準備|lab|ラボ/i.test(room.s) ? "labsink" : "sink" };
+  }
+  function cross(ax, ay, bx, by, cx, cy, dx, dy) {
+    const s = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    return s(ax, ay, bx, by, cx, cy) * s(ax, ay, bx, by, dx, dy) < 0 && s(cx, cy, dx, dy, ax, ay) * s(cx, cy, dx, dy, bx, by) < 0;
   }
 
   /** 読み取った管・ダクトの線か。 */
@@ -504,8 +652,11 @@ export function recognizeEquip(entities, { scale = 100, isVisible = () => true, 
     const all = out.filter((o) => (want[o.type] ?? "") === kind), none = all.filter((o) => !o.key);
     if (none.length < all.length * 0.4) for (const o of none) out.splice(out.indexOf(o), 1);
   }
-  const list = bounds ? out.filter((o) => within(bounds, o.x, o.y)) : out;
-  return list.map(({ near: _n, ...o }) => o);
+  return finish();
+  function finish() {
+    const list = bounds ? out.filter((o) => within(bounds, o.x, o.y)) : out;
+    return list.map(({ near: _n, ...o }) => o);
+  }
 }
 
 /** 外壁へ出たダクトの端(外気・排気)に付く、ベントキャップ。ダクトの端は、外壁の面まで延ばす。 */
