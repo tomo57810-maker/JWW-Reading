@@ -451,6 +451,17 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
   if (openings && !mixed) walls.push(...findScreens({ all, every: collectLines(entities, { scale, bounds, isVisible, anyLineType: true }), walls, cols, dirs, wallLayers }));
   // 窓の中に、前後にずれた2枚の戸の線があれば、引違い窓
   for (const q of walls) for (const o of q.openings) if (o.type === "window" && sashes.some((s) => s.fi === q.fi && s.d0 > q.d0 - 60 && s.d1 < q.d1 + 60 && Math.min(s.b, o.b) - Math.max(s.a, o.a) > 0.8 * Math.max(o.b - o.a, s.b - s.a))) o.form = "slide";
+  // 扉の開く向き(丁番の側・開く側)を、開口の中の割合で控える
+  const leavesOf = (q, o) => {
+    if (o.type !== "door") return null;
+    const w = o.b - o.a, mine = doors.filter((d) => d.fi === q.fi && d.d > q.d0 - 150 && d.d < q.d1 + 150 && d.a > o.a - 150 && d.b < o.b + 150).flatMap((d) => d.leaves);
+    if (!mine.length || mine.reduce((n, l) => n + l.b - l.a, 0) < w * 0.6) return null;
+    const r = (v) => Math.round(Math.max(0, Math.min(1, (v - o.a) / w)) * 1000) / 1000;
+    const ls = mine.map((l) => ({ u0: r(l.a), u1: r(l.b), h: l.h, side: l.side })).sort((p, n) => p.u0 - n.u0);
+    ls[0].u0 = 0;
+    ls.at(-1).u1 = 1;
+    return ls;
+  };
   const k = 1 / scale;
   return {
     walls: walls.map((q) => {
@@ -458,7 +469,7 @@ export function recognizeWalls(entities, { scale = 100, bounds = null, isVisible
       return {
         x1: (q.a * f.c - m * f.n) * k, y1: (q.a * f.n + m * f.c) * k, x2: (q.b * f.c - m * f.n) * k, y2: (q.b * f.n + m * f.c) * k,
         thick: Math.round((q.d1 - q.d0) * 10) / 10,
-        openings: q.openings.map((o) => ({ a: Math.round(o.a - q.a), b: Math.round(o.b - q.a), type: o.type, ...(o.form ? { form: o.form } : {}) })),
+        openings: q.openings.map((o) => ({ a: Math.round(o.a - q.a), b: Math.round(o.b - q.a), type: o.type, ...(o.form ? { form: o.form } : {}), ...((l) => (l ? { leaves: l } : {}))(leavesOf(q, o)) })),
       };
     }),
     columns: cols.map((c) => ({ poly: c.poly.map(([x, y]) => [x * k, y * k]) })),

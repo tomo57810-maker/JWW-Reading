@@ -110,7 +110,9 @@ export function mergeWalls(base, baseScale, other, otherScale, { dx, dy }) {
         const at = (s) => (s1 < s2 ? s - s1 : s1 - s);
         const p = Math.max(0, Math.min(at(o.a), at(o.b))), r = Math.min(q.L, Math.max(at(o.a), at(o.b)));
         if (r - p < 400 || walls[i].openings.some((e) => Math.min(e.b, r) - Math.max(e.a, p) > 0)) continue;
-        walls[i].openings.push({ ...o, a: Math.round(p), b: Math.round(r) });
+        // 壁の進む向きが逆なら、扉の向きも逆にする
+        const leaves = s1 < s2 ? o.leaves : o.leaves?.map((l) => ({ u0: 1 - l.u1, u1: 1 - l.u0, h: -l.h, side: -l.side })).reverse();
+        walls[i].openings.push({ ...o, a: Math.round(p), b: Math.round(r), ...(leaves ? { leaves } : {}) });
         walls[i].openings.sort((e, f) => e.a - f.a);
         opened += 1;
       }

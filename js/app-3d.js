@@ -93,8 +93,9 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
 
   // ---- 壁 ----
   const wallHeights = () => ({ z0: wallParams().z0, h: wallParams().height, doorTop: Number(prefs.get("wa.door", String(WALL_DEFAULTS.doorTop))), sill: Number(prefs.get("wa.sill", String(WALL_DEFAULTS.sill))), windowTop: Number(prefs.get("wa.win", String(WALL_DEFAULTS.windowTop))) });
-  const wallPart = (w, hgt) => ({ kind: "wall", ids: [], seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, ...hgt, color: 7, label: "", auto: true });
-  const pillarPart = (c, hgt) => ({ kind: "wall", ids: [], poly: c.poly.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), z0: hgt.z0, h: hgt.h, color: 7, label: "柱", auto: true });
+  const wallPart = (w, hgt) => ({ kind: "wall", ids: [], seg: [w.x1, w.y1, w.x2, w.y2].map((v) => Math.round(v * 1000) / 1000), thick: w.thick, openings: w.openings, ...trimOf(w), ...hgt, color: 7, label: "", auto: true });
+  const trimOf = (q) => ({ ...(q.base ? { base: q.base } : {}), ...(q.ext ? { ext: q.ext } : {}) }); // 巾木の高さと、付けない側
+  const pillarPart = (c, hgt) => ({ kind: "wall", ids: [], poly: c.poly.map((p) => p.map((v) => Math.round(v * 1000) / 1000)), ...trimOf(c), z0: hgt.z0, h: hgt.h, color: 7, label: "柱", auto: true });
   const ceilingPart = (c, z0, h) => {
     const k = getScale(), v = (n) => Math.round((n / k) * 1000) / 1000;
     return { kind: "ceiling", ids: [], rects: c.rects.map(([x0, y0, x1, y1]) => [[v(x0), v(y0)], [v(x1), v(y0)], [v(x1), v(y1)], [v(x0), v(y1)]]), z0: z0 + c.ch, color: 7, label: c.low ? "下がり天井" : "天井", auto: true,
@@ -129,7 +130,9 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       if (c.low) out.push(`下がり天井: ${c.low}か所(高さ ${[...new Set(c.list.filter((l) => l.low).map((l) => l.ch))].map(comma).join("・")})`);
       if (c.unknown) out.push(`天井の高さが図面にない部屋: ${c.unknown}か所(工事の範囲外など。天井は作りません)`);
     }
-    if (res.matched) out.push(`扉・窓: ${res.matched}か所に、建具表の寸法を使います`);
+    if (res.matched) out.push(`扉・窓: ${res.matched}か所に、建具表の寸法を使います${res.drawn ? `(うち ${res.drawn}か所は、姿図のとおりにガラスや割りを作ります)` : ""}`);
+    const trims = [fit.sash ? "窓の額縁・水切り" : "", fit.sash && fit.blind ? "ブラインドボックス" : "", fit.base ? `巾木(高さ ${fit.base})` : ""].filter(Boolean);
+    if (trims.length) out.push(`細部: ${trims.join("・")}`);
     const storey = storeyAt(fit, set.now.floors), levels = [...set.now.floors].filter((f) => fit.storeys.has(f)).sort((p, q) => p - q);
     if (levels.length) out.push(`壁の高さ: 階高 ${levels.map((f) => `${f}階 ${comma(fit.storeys.get(f))}`).join("・")}`);
     for (const f of fit.far) out.push(`「${f.sheet.name}」は、いまの図面と位置が合わないので使いません${f.at ? `(壁の一致 ${Math.round(f.at.match * 100)}%。別の階の図面かもしれません)` : ""}`);
@@ -165,6 +168,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       for (const [i, { file, kind }] of use.entries()) {
         // 階高と窓の高さが、もう分かっていれば、残りの断面図・矩計図は読まない
         if (kind === "section" && sheets.some((s) => s.window) && sheets.some((s) => s.heights?.size)) continue;
+        if (kind === "sash" && sheets.some((s) => s.sash)) continue; // 窓の納まりは、1枚で足りる
         for (const next of use.slice(i, i + 3)) next.file.prepare?.(); // エクスプローラーから受け取った図面は、少し先まで取り始めておく
         msg.textContent = `読み取っています… ${i + 1}/${use.length}枚目「${file.name}」`;
         await new Promise((r) => setTimeout(r, 40));
@@ -464,7 +468,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     parts.addMany(made, { replace: (p) => p.auto && p.kind === "pipe" && used.has(p.sys) });
     if (!v3.xray.checked) {
       v3.xray.checked = true; // 壁の向こうの配管が見えるように
-      view3d?.setXray(true);
+      applyClear();
     }
     await setView("3d");
   }
@@ -559,7 +563,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       view3d.setSpeed(speedNow());
       await view3d.init();
       if (me !== switching) return;
-      view3d.xray = v3.xray.checked;
+      view3d.walls = wallsNow();
       view3d.ceiling = v3.ceil.checked;
       view3d.resize();
       if (stale || !view3d.pickables.length) rebuild();
@@ -636,6 +640,11 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
       if (p.openings?.some((o) => o.top === undefined && (o.type === "door" || o.type === "open"))) rows.push(field("扉の高さ", p.doorTop ?? WALL_DEFAULTS.doorTop, (v) => v > 0 && set({ doorTop: v })));
       if (p.openings?.some((o) => o.top === undefined && o.type === "glass") && !p.openings.some((o) => o.type === "window")) rows.push(field("ガラスの上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => v > 0 && set({ windowTop: v })));
       if (p.openings?.some((o) => o.top === undefined && o.type === "window")) rows.push(field("窓の下", p.sill ?? WALL_DEFAULTS.sill, (v) => set({ sill: v })), field("窓の上", p.windowTop ?? WALL_DEFAULTS.windowTop, (v) => set({ windowTop: v })));
+      rows.push(button(p.clear ? "透明をやめる" : "この壁を透明に", () => {
+        set({ clear: p.clear ? undefined : true });
+        view3d.select((selected = null)); // 選んだ印を消して、透明になった所が見えるようにする
+        renderEdit();
+      }));
       if (p.openings?.some((o) => o.type !== "gap")) rows.push(button("開口をふさぐ", () => set({ openings: [] })));
       if (p.seg || p.poly) rows.push(button("この高さを全部の壁に", () => parts.update((q) => q.kind === "wall" && (q.seg || q.poly), { h: p.h, z0: p.z0, ...(p.seg ? { doorTop: p.doorTop, sill: p.sill, windowTop: p.windowTop } : {}) })));
     } else {
@@ -770,6 +779,7 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   const showSpeed = (on) => {
     $("v3d-speed").hidden = !on;
     speedBtn.setAttribute("aria-pressed", String(on));
+    if (on) $("v3d-clear").hidden = true;
   };
   speedBtn.addEventListener("click", () => showSpeed($("v3d-speed").hidden));
   $("v3d-speed-close").addEventListener("click", () => showSpeed(false));
@@ -781,6 +791,37 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
     applySpeed();
   });
 
+  // ---- 壁を透明にする(タイルで入/切。透明度は、つまみで変える。1枚だけは、壁を選んで「この壁を透明に」) ----
+  const clear = { box: $("v3d-clear"), range: $("v3d-alpha"), fit: $("v3d-alpha-fit"), one: $("v3d-alpha-one") };
+  clear.range.value = prefs.get("v3d.clear", "85");
+  clear.fit.checked = prefs.get("v3d.clearFit", "") === "1";
+  const wallsNow = () => (v3.xray.checked ? { alpha: 1 - Number(clear.range.value) / 100, fittings: clear.fit.checked } : { alpha: 1, fittings: false });
+  const applyClear = () => {
+    clear.range.nextElementSibling.textContent = `${clear.range.value}%`;
+    if (view3d?.renderer) view3d.setWalls(wallsNow());
+  };
+  const showClear = (on) => {
+    clear.box.hidden = !on;
+    clear.one.hidden = !parts.list.some((p) => p.clear);
+    if (on) showSpeed(false);
+  };
+  for (const [input, key] of [[clear.range, "v3d.clear"], [clear.fit, "v3d.clearFit"]]) input.addEventListener("input", () => {
+    prefs.set(key, input === clear.fit ? (input.checked ? "1" : "") : input.value);
+    v3.xray.checked = true;
+    applyClear();
+  });
+  $("v3d-alpha-off").addEventListener("click", () => {
+    v3.xray.checked = false;
+    applyClear();
+    showClear(false);
+  });
+  $("v3d-alpha-close").addEventListener("click", () => showClear(false));
+  clear.one.addEventListener("click", () => {
+    parts.update((p) => p.clear, { clear: undefined });
+    clear.one.hidden = true;
+  });
+  applyClear();
+
   // ---- ボタン ----
   for (const b of document.querySelectorAll("[data-view-btn]")) b.addEventListener("click", () => b.dataset.viewBtn !== view && setView(b.dataset.viewBtn));
   for (const b of document.querySelectorAll("[data-auto]")) b.addEventListener("click", () => (b.dataset.auto === "wall" ? autoWalls() : autoPipes()));
@@ -791,7 +832,10 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   for (const b of v3.root.querySelectorAll("[data-v3d-view]")) b.addEventListener("click", () => view3d?.setView(b.dataset.v3dView));
   $("fit").addEventListener("click", () => view !== "2d" && view3d?.setView("iso"));
   v3.plan.addEventListener("change", () => view3d?.renderer && getEdits() && view3d.setPlan(getEdits().entities, { scale: getScale(), hidden: viewer.hiddenLayers, visible: v3.plan.checked }));
-  v3.xray.addEventListener("change", () => view3d?.renderer && view3d.setXray(v3.xray.checked));
+  v3.xray.addEventListener("change", () => {
+    applyClear();
+    showClear(v3.xray.checked);
+  });
   v3.ceil.addEventListener("change", () => view3d?.renderer && view3d.setCeiling(v3.ceil.checked));
   $("v3d-undo").addEventListener("click", undo);
   v3.listBtn.addEventListener("click", () => {
@@ -803,7 +847,13 @@ export function setup3d({ getFileName = () => "", viewer, parts, getEdits, getMo
   return {
     refresh,
     setView,
-    /** 速さの調節を開く(2Dなら、3Dにしてから)。 */
+    /** 壁を透明にして、透明度の調節を開く・速さの調節を開く(2Dなら、3Dにしてから)。 */
+    async openClear() {
+      if (view === "2d") await setView("3d");
+      v3.xray.checked = true;
+      applyClear();
+      showClear(true);
+    },
     async openSpeed() {
       if (view === "2d") await setView("3d");
       showSpeed(true);

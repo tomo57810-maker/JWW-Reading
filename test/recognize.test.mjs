@@ -6,7 +6,8 @@ import { buildScene, PartStore, isValidPart, describePart } from "../js/parts3d.
 import { ToolController } from "../js/tools.js";
 import { alignWalls, dropOutside, mergeWalls } from "../js/wall-merge.js";
 import { alignByRooms, applyDoors, chooseFiles, findRooms, floorsOf, kindOf, openToCeiling, phaseOf, planCeilings, readCeilings, readHatched, readSchedule, refineByColumns, readSection, textsOf } from "../js/building-set.js";
-import { findArcs } from "../js/door-arcs.js";
+import { findArcs, findDoors } from "../js/door-arcs.js";
+import { labelKeys, readFigures, readHardware, readSash, readTrim } from "../js/joinery.js";
 import { followers, inverseXf, movePart, planRealign } from "../js/parts-follow.js";
 import { EditStore, transformEntity } from "../js/edits.js";
 import { AnnotationStore } from "../js/annotations.js";
@@ -104,7 +105,8 @@ test("3D: 自動の壁は、扉の所をあけて、上に垂れ壁を残す。�
   const a = buildScene([wall()], [], { scale: 100 });
   assert.equal(low(a, 1.5).length, 0); // 扉の所の床には、壁がない
   assert.ok(low(a, 3).length > 0);
-  assert.equal(a.quads.filter((q) => q.mat === "door").length, 1);
+  const door = a.quads.filter((q) => q.mat === "door").flatMap((q) => q.c);
+  assert.ok(Math.min(...door.map((p) => p[0])) >= 1 - 1e-9 && Math.max(...door.map((p) => p[0])) <= 2 + 1e-9 && Math.max(...door.map((p) => p[1])) <= 2 + 1e-9);
   assert.ok(Math.abs(Math.max(...a.quads.flatMap((q) => q.c.map((p) => p[1]))) - 2.7) < 1e-9);
   const b = buildScene([wall({ openings: [{ a: 1000, b: 2000, type: "window" }], sill: 900, windowTop: 2000 })], [], { scale: 100 });
   assert.ok(low(b, 1.5).length > 0);
@@ -327,8 +329,8 @@ test("建具の記号: 近くて、幅の合う開口に結びつき、開口ご
   assert.deepEqual([r.walls[1].openings[0].sill, r.walls[1].openings[0].top], [1000, 2860]);
   // 3Dの形: 壁の値(2000)ではなく、開口の値を使う
   const part = { id: "a", kind: "wall", ids: [], seg: [0, 0, 120, 0], thick: 150, openings: r.walls[0].openings, z0: 0, h: 4000, doorTop: 2000 };
-  const door = buildScene([part], [], { scale: 100 }).quads.find((q) => q.mat === "door");
-  assert.equal(Math.max(...door.c.map((p) => p[1])), 2.1);
+  const door = buildScene([part], [], { scale: 100 }).quads.filter((q) => q.mat === "door");
+  assert.equal(Math.max(...door.flatMap((q) => q.c.map((p) => p[1]))), 2.1);
 });
 
 test("建築図から足す壁: 外壁の外の手すり・両側が外の線・開口だけの壁・壁にはり付いた短い線は、足さない", () => {
@@ -356,6 +358,66 @@ test("3D: 引違い窓は、枠と、前後にずれた2枚の戸になる。欄
   assert.ok(Math.abs(z[0] - z[1]) > 0.02);
   assert.ok(Math.max(...glass.flatMap((q) => q.c.map((p) => p[1]))) < 2.2);
   assert.ok(s.quads.some((q) => q.mat === "frame"));
+});
+
+// 姿図の線(実寸mm)。x0,y0: 枠の左下
+const figLines = (x0, y0, segs) => segs.map(([a, b, c, d]) => ({ type: "LINE", layer: "A", color: 3, line_type: "CONTINUOUS", x1: (x0 + a) / 100, y1: (y0 + b) / 100, x2: (x0 + c) / 100, y2: (y0 + d) / 100 }));
+const rect = (a, b, c, d) => [[a, b, c, b], [c, b, c, d], [c, d, a, d], [a, d, a, b]];
+const slashes = (x, z) => [[x - 50, z - 50, x + 50, z + 50], [x - 40, z - 10, x + 10, z + 40], [x - 10, z - 40, x + 40, z + 10]]; // ガラスの印
+const uneven = figLines(1000, -3500, [...rect(0, 0, 900, 2000), ...rect(900, 0, 1250, 2000), ...rect(400, 300, 500, 1850), ...slashes(450, 1000), [0, 1000, 900, 0], [900, 2000, 0, 1000], [900, 2000, 1250, 1000], [1250, 1000, 900, 0], [-1200, 0, 2600, 0]]);
+
+test("姿図: 見出しの記号ごとに、扉の割り・丁番の側・ガラスの位置を読む", () => {
+  assert.deepEqual(labelKeys("LD-4a、4b、4c"), ["LD-4a", "LD-4b", "LD-4c"]);
+  assert.equal(labelKeys("LD-4a詳細"), null);
+  const figs = readFigures(uneven, 100, [T("LD-4a、4b", 0, 0, 600)], new Map([["LD-4a", { w: 1250, h: 2000 }], ["LD-4b", { w: 1250, h: 2000 }]])), f = figs.get("LD-4b");
+  assert.deepEqual(f.leaves.map((l) => [l.x0, l.x1, l.h]), [[0, 900, -1], [900, 1250, 1]]);
+  assert.deepEqual(f.panes, [[400, 300, 500, 1850, "glass"]]);
+  assert.equal(f.floor, 0);
+});
+
+test("姿図: ガラリの羽根と、床から上がった点検口の扉", () => {
+  const slats = Array.from({ length: 14 }, (_, i) => [50, 145 + i * 95, 520, 145 + i * 95]);
+  const e = figLines(1000, -3150, [...rect(0, 0, 570, 1500), ...rect(50, 50, 520, 1450), ...slats, [570, 1500, 0, 750], [0, 750, 570, 0], [-1200, -360, 1200, -360]]);
+  const f = readFigures(e, 100, [T("SD-9F", 0, 0, 600)], new Map([["SD-9F", { w: 570, h: 1500 }]])).get("SD-9F");
+  assert.deepEqual([f.floor, f.panes, f.leaves.length], [360, [[50, 50, 520, 1450, "louver"]], 1]);
+});
+
+test("建具表の1行から、材質・取手・形を読み、窓の納まりと巾木は、詳細図の文字から読む", () => {
+  assert.deepEqual(readHardware(["鋼製軽量", "額付親子開き戸", "S", "P", "5", "TH", "レバ", "箱錠", "DC"]), { mat: "steel", handle: "lever", closer: true, hinges: true, form: "uneven" });
+  assert.deepEqual(readHardware(["ステンレス製", "三方枠", "SS", "-"]), { mat: "sus", form: "frame" });
+  const sash = readSash([T("アルミ形材額縁", 0, 0, 50), T("アルミ形材水切り", 0, 500, 50), T("125", 0, 1000, 50), T("70", 200, 1000, 50), T("150", 400, 1000, 50)]);
+  assert.deepEqual(sash, { out: 125, depth: 70, in: 150 });
+  assert.deepEqual(readTrim([T("VB H100【新設】", 0, 0), T("VB H75【撤去】", 0, 0), T("バルコニー床・巾木H200", 0, 0), T("ブラインドボックス スチール1.6 W150xH160,EP-G", 0, 0)]), { base: 100, blind: { w: 150, h: 160 } });
+});
+
+test("3Dの扉: 姿図の左右を、平面図の丁番の側に合わせ、ガラス・取手・丁番を付ける。点検口は床から上げる", () => {
+  const fig = readFigures(uneven, 100, [T("LD-4a", 0, 0, 600)], new Map([["LD-4a", { w: 1250, h: 2000 }]])).get("LD-4a");
+  const build = (leaves, more = {}) => buildScene([wall({ thick: 150, base: 100, openings: [{ a: 1000, b: 2250, type: "door", sill: 0, top: 2000, fig, hw: { mat: "steel", handle: "lever", closer: true }, leaves, ...more }] })], [], { scale: 100 });
+  const glassX = (s) => s.quads.filter((q) => q.mat === "glass").flatMap((q) => q.c.map((p) => p[0]));
+  // 大きい扉が左(丁番は左)の平面図と、右の平面図
+  const l = build([{ u0: 0, u1: 0.72, h: -1, side: 1 }, { u0: 0.72, u1: 1, h: 1, side: 1 }]), r = build([{ u0: 0, u1: 0.28, h: -1, side: 1 }, { u0: 0.28, u1: 1, h: 1, side: 1 }]);
+  assert.ok(Math.max(...glassX(l)) < 1.55 && Math.min(...glassX(r)) > 1.7, JSON.stringify([glassX(l), glassX(r)]));
+  assert.ok(l.quads.some((q) => q.mat === "hard") && l.quads.some((q) => q.mat === "base") && l.fitLines.length > 0);
+  assert.ok(l.quads.every((q) => q.c.flat().every(Number.isFinite)));
+  // 巾木は、扉の所には付けない
+  assert.ok(l.quads.filter((q) => q.mat === "base").every((q) => Math.max(...q.c.map((p) => p[0])) <= 1 + 1e-9 || Math.min(...q.c.map((p) => p[0])) >= 2.25 - 1e-9));
+  const up = build(undefined, { sill: 360, top: 1860, fig: undefined });
+  assert.ok(up.quads.some((q) => !q.mat && Math.max(...q.c.map((p) => p[1])) < 0.361 && Math.min(...q.c.map((p) => p[0])) >= 1 - 1e-9 && Math.max(...q.c.map((p) => p[0])) <= 2.25 + 1e-9));
+});
+
+test("3Dの窓: 外の側に水切り、室内側に額縁とブラインドボックス。透明にした壁の輪郭線は、分けて出す", () => {
+  const o = { a: 1000, b: 3000, type: "window", sill: 1000, top: 2860, form: "slide", transom: { h: 560, bar: 100, kind: "panel" }, side: 1, sash: { out: 125, depth: 70, in: 150 }, blind: { w: 150, h: 150 } };
+  const s = buildScene([wall({ seg: [0, 0, 60, 0], thick: 310, h: 4000, openings: [o], clear: true })], [], { scale: 100 });
+  const trim = s.quads.filter((q) => q.mat === "trim").flatMap((q) => q.c.map((p) => -p[2])), frame = s.quads.filter((q) => q.mat === "frame").flatMap((q) => q.c.map((p) => -p[2])); // 平面図の Y(m)
+  assert.ok(Math.min(...trim) < -0.3 && Math.max(...trim) < 0.05); // 室内側(-)だけ
+  assert.ok(Math.abs(Math.max(...frame) - 0.175) < 1e-6); // 外壁の面から 20 出る
+  assert.ok(s.lines.length === 0 && s.clearLines.length > 0 && s.quads.every((q) => q.clear));
+});
+
+test("平面図の扉の印から、丁番の側と開く側を読む", () => {
+  const face = (fi, s, sign) => true, arcs = [{ cx: 1000, cy: 0, r: 900, p: [1900, 0], q: [1000, 900], ids: [1] }];
+  const [d] = findDoors(arcs, { frames: [{ fi: 0, c: 1, n: 0, deg: 0 }], findLines: () => [{ i: 2, x1: 1000, y1: 0, x2: 1000, y2: 900, len: 900, a: 90 }], solid: () => 0, face });
+  assert.deepEqual(d.leaves, [{ a: 1000, b: 1900, h: -1, side: 1 }]);
 });
 
 test("下がり天井: 凡例と同じ斜線の範囲を低くし、まわりの天井との段を付ける", () => {

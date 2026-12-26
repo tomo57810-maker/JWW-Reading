@@ -182,7 +182,7 @@
           <button class="tile" type="button" data-v3d-view="front" data-icon="front"><span>正面</span></button>
           <button class="tile" type="button" data-auto="wall" data-icon="wall" title="壁を自動で起こす"><span>壁</span></button>
           <button class="tile" type="button" data-auto="pipe" data-icon="pipe" title="配管を自動で起こす"><span>配管</span></button>
-          <label class="tile" data-icon="xray"><input id="v3d-xray" type="checkbox"><span>透かす</span></label>
+          <label class="tile" data-icon="xray" title="壁を透明にして、向こう側を見る(透明の度合いも変えられます)"><input id="v3d-xray" type="checkbox"><span>壁を透明</span></label>
           <label id="v3d-ceil-row" hidden class="tile" data-icon="ceil"><input id="v3d-ceil" type="checkbox" checked><span>天井</span></label>
           <label class="tile" data-icon="plan"><input id="v3d-plan" type="checkbox" checked><span>図面</span></label>
           <button class="tile" type="button" id="v3d-speed-btn" aria-pressed="false" data-icon="speed" title="回す・動かす・拡大縮小の速さ"><span>速さ</span></button>
@@ -198,6 +198,12 @@
           <button class="btn" type="button" data-tap="pipe">配管を1本ずつタップ</button>
         </div>
         <div id="v3d-edit" class="v3d-edit wall-opts" hidden></div>
+        <div id="v3d-clear" class="v3d-speed" hidden>
+          <label><span>壁の透明度</span><input id="v3d-alpha" type="range" min="10" max="100" step="5"><output></output></label>
+          <label class="check"><input id="v3d-alpha-fit" type="checkbox">扉・窓も透明にする</label>
+          <p class="note">1枚だけ透明にするときは、その壁を押して「この壁を透明に」。</p>
+          <div class="row"><button id="v3d-alpha-one" class="btn small" type="button" hidden>1枚ずつの透明を戻す</button><button id="v3d-alpha-off" class="btn small" type="button">元に戻す</button><button id="v3d-alpha-close" class="btn small primary" type="button">閉じる</button></div>
+        </div>
         <div id="v3d-speed" class="v3d-speed" hidden>
           <label><span>回す</span><input id="v3d-rot" type="range" min="1" max="10" step="1"><output></output></label>
           <label><span>動かす</span><input id="v3d-pan" type="range" min="1" max="10" step="1"><output></output></label>

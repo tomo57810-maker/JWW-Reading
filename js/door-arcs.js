@@ -69,7 +69,7 @@ const near = (a, b) => {
  * 円弧から扉を決める。開いた扉の線があるほうの向きが「開いた側」、もう一方が、閉じたときの位置(壁の向き)。
  * frames: 壁の向き [{fi, c, n, deg}]、findLines(x0,y0,x1,y1): 近くの線、solid(fi, s0, s1, d): その範囲が壁で埋まっている割合、
  * face(fi, s, sign, d): 位置 s の外側に、壁の面の線があるか
- * 戻り値: [{ fi, a, b, d, ids }](a〜b: 壁に沿った位置、d: 壁に直角な位置)
+ * 戻り値: [{ fi, a, b, d, ids, leaves }](a〜b: 壁に沿った位置、d: 壁に直角な位置、leaves: 扉1枚ごとの { a, b, h: 丁番の側 -1=a / 1=b, side: 開く側 })
  */
 export function findDoors(arcs, { frames, findLines, solid, face }) {
   const doors = [];
@@ -95,7 +95,7 @@ export function findDoors(arcs, { frames, findLines, solid, face }) {
           if (Math.min(e1, e2) < 70 && past > k.r * 0.85) leaf.push(l.i);
         }
       }
-      return { f, closed, leaf };
+      return { f, closed, open, leaf };
     }).filter((o) => o.f);
     let best = null;
     for (const o of opts) {
@@ -108,7 +108,7 @@ export function findDoors(arcs, { frames, findLines, solid, face }) {
         const side = Math.max(solid(f.fi, a - 110, a - 30, d), solid(f.fi, b + 30, b + 110, d));
         const edges = Number(face(f.fi, a, -1, d)) + Number(face(f.fi, b, 1, d)); // 両わきに、壁の面の線が続くほうが、壁の向き
         const v = (o.leaf.length ? 1 : 0) + edges - fill * 3 + side * 0.4 - flip * 0.6 + (mate(C, k.r, f, Math.sign(end - sc)) ? 1.5 : 0);
-        if (!best || v > best.v) best = { v, flip, fi: f.fi, a, b, d, hinge: [sc], ids: [...k.ids, ...o.leaf], fill, side, edges, leaf: o.leaf.length > 0 };
+        if (!best || v > best.v) best = { v, flip, fi: f.fi, a, b, d, leaves: [{ a, b, h: sc < end ? -1 : 1, side: Math.sign(-(o.open[0] - C[0]) * f.n + (o.open[1] - C[1]) * f.c) || 1 }], ids: [...k.ids, ...o.leaf], fill, side, edges, leaf: o.leaf.length > 0 };
       }
     }
     // 壁の線が、扉の所も切れずに続いている図面: 開いた扉の線があれば、壁を切り抜く
@@ -126,6 +126,7 @@ export function findDoors(arcs, { frames, findLines, solid, face }) {
       p.b = Math.max(p.b, q.b);
       p.cut = p.cut && q.cut;
       p.ids.push(...q.ids);
+      if (!same) p.leaves.push(...q.leaves);
       doors.splice(j, 1);
       j = doors.length;
     }

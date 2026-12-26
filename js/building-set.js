@@ -1,6 +1,8 @@
 // 建築図の一式(平面詳細図・天井伏図・建具表・矩計図・断面図)から、いまの図面の3Dに使う寸法を読み取る。
 //   どの図面を使うかは、名前(種類・階・改修前/後)で決める。位置は、部屋番号の文字の並びで合わせる(階のちがう図面とは、部屋番号が合わないので、まちがえない)。
 // 長さは、ことわりのない限り実寸(mm)。
+import { readFigures, readHardware, readSash, readTrim } from "./joinery.js";
+import { mirrorFigure } from "./figure.js";
 import { alignWalls, dropOutside, mergeWalls } from "./wall-merge.js";
 import { findColumns, recognizeWalls } from "./wall-recognize.js";
 
@@ -31,8 +33,9 @@ export function kindOf(name) {
   if (/共通事項/.test(s)) return null;
   if (/天井伏/.test(s)) return "ceiling";
   if (/建具表/.test(s)) return "schedule";
+  if (/建具詳細/.test(s)) return "sash";
   if (/矩計|断面図/.test(s)) return "section";
-  if (/法規|仮設|求積|仕様書|仕上表|立面|位置図|配置図|外構|展開|建具詳細|部分詳細|リスト|共通事項|区分表|構造|伏図|軸組|防水/.test(s)) return null;
+  if (/法規|仮設|求積|仕様書|仕上表|立面|位置図|配置図|外構|展開|部分詳細|リスト|共通事項|区分表|構造|伏図|軸組|防水/.test(s)) return null;
   if (/空調|換気|衛生|給水|給湯|排水|電気|照明|電灯|消火|ガス|ダクト|配管|自動制御|弱電|防災/.test(s)) return null;
   if (/平面詳細/.test(s)) return "detail";
   if (/平面図|キープラン/.test(s)) return "plan";
@@ -51,11 +54,11 @@ export function chooseFiles(files, now) {
     if (files.length > 1) {
       const phase = phaseOf(file.name), floors = floorsOf(file.name.replace(/^.*?_/, (m) => (/階/.test(m) ? m : "")));
       if (phase && now.phase && phase !== now.phase) continue;
-      if (kind !== "schedule" && kind !== "section" && floors.size && now.floors.size && ![...floors].some((f) => now.floors.has(f))) continue;
+      if (kind !== "schedule" && kind !== "section" && kind !== "sash" && floors.size && now.floors.size && ![...floors].some((f) => now.floors.has(f))) continue;
     }
     use.push({ file, kind });
   }
-  const order = ["detail", "unknown", "plan", "ceiling", "section", "schedule"];
+  const order = ["detail", "unknown", "plan", "ceiling", "section", "schedule", "sash"];
   use.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   return { use, skipped: files.length - use.length };
 }
@@ -241,14 +244,18 @@ export function readSymbols(texts) {
   return out;
 }
 
-/** 建具表から、記号ごとの幅と高さを読む。記号の右の「幅・高さ・見込」の、縦に並んだ数字を使う。 */
-export function readSchedule(texts, phase = "after") {
-  const heads = texts.filter((t) => /^■?(撤去|新設|既存)$/.test(t.s) && t.s.startsWith("■"));
-  const want = phase === "before" ? /撤去|既存/ : /新設/;
-  const good = (k) => {
+/** 建具表の「■撤去」「■新設」「■改修」の見出しから、その場所が、いまの図面(改修前/後)のものかを調べる関数を作る。 */
+export function schedulePhase(texts, phase = "after") {
+  const heads = texts.filter((t) => /^■(撤去|新設|既存)$/.test(t.s)), want = phase === "before" ? /撤去|既存/ : /新設/;
+  return (k) => {
     const h = heads.filter((t) => t.x <= k.x + k.h && t.y > k.y).sort((a, b) => b.x - a.x)[0];
     return h ? want.test(h.s) : false;
   };
+}
+
+/** 建具表から、記号ごとの幅と高さ・金物・材質を読む。記号の右の「幅・高さ・見込」の、縦に並んだ数字を使う。 */
+export function readSchedule(texts, phase = "after") {
+  const good = schedulePhase(texts, phase);
   const out = new Map(), nums = texts.filter((t) => /^\d{1,2},?\d{3}$|^\d{3}$/.test(t.s));
   const forms = texts.filter((t) => /窓|戸|FIX|ガラリ$/.test(t.s) && t.s.length < 24), panels = texts.filter((t) => /パネル$/.test(t.s) && t.s.length < 16);
   /** 姿図の寸法: 上から「欄間・中の枠・下の窓」と並び、足すと全体の高さになる3つ。 */
@@ -267,6 +274,11 @@ export function readSchedule(texts, phase = "after") {
     const ok = good(k);
     if (out.has(k.key) && (!ok || out.get(k.key).ok)) continue;
     const size = { w: W, h: H, ok };
+    // 同じ行の文字(材質・形式・取手など)。となりの列の表までは見ない
+    const cells = texts.filter((t) => t.x > row[0].x && t.x < k.x + k.h * 48 && Math.abs(t.y - k.y) < k.h * 1.45).sort((a, b) => a.x - b.x).map((t) => t.s);
+    const hw = readHardware(cells), dep = row[2] ? toNum(row[2].s) : 0;
+    if (dep >= 40 && dep <= 500) hw.dep = dep;
+    if (Object.keys(hw).length) size.hw = hw;
     if (/^A[WG]$/.test(k.type)) {
       const near = (l) => l.filter((t) => t.x > row[0].x && t.x < k.x + k.h * 17 && Math.abs(t.y - k.y) < k.h * 1.45).sort((a, b) => Math.abs(a.y - k.y) - Math.abs(b.y - k.y))[0]?.s ?? "";
       const f = near(forms), top = /欄間|ガラリ付/.test(f) ? transomOf(k.key, H) : null;
@@ -310,12 +322,12 @@ export function readSection(texts, phase) {
   const near = Math.min(...found.map((f) => f.d));
   const w = mode(found.filter((f) => f.d < near + 300).map((f) => `${f.sill},${f.h}`));
   const [sill, wh] = w ? w.split(",").map(Number) : [];
-  return { heights, window: w ? { sill, top: sill + wh } : null };
+  return { heights, window: w ? { sill, top: sill + wh } : null, trim: readTrim(T) };
 }
 
 /** 図面の表題(いちばん下にある、種類の分かる短い文字)から、種類を決める。名前から分からない図面に使う。 */
 export function kindFromTexts(texts) {
-  const t = texts.filter((q) => q.s.length < 45 && /天井伏図|建具表|矩計図|断面図|平面詳細図|平面図/.test(q.s)).sort((a, b) => a.y - b.y)[0];
+  const t = texts.filter((q) => q.s.length < 45 && /天井伏図|建具表|建具詳細図|矩計図|断面図|平面詳細図|平面図/.test(q.s)).sort((a, b) => a.y - b.y)[0];
   return t ? { kind: kindOf(t.s), title: t.s } : null;
 }
 
@@ -437,6 +449,15 @@ export function findRooms(walls, columns, scale) {
         else if (outer[v * W + u] > 0) inn += 1;
       }
       return out > inn;
+    },
+    /** 点から (dx,dy) の向き(長さ1)へ far まで進む間に、壁・柱があるか。廊下(向かいに壁がある)と、建物の外を見分ける。 */
+    faces(x, y, dx, dy, far = 8000) {
+      for (let d = 0; d <= far; d += c) {
+        const i = Math.floor((x + dx * d - bx) / c), j = Math.floor((y + dy * d - by) / c);
+        if (i < 0 || j < 0 || i >= W || j >= H) return false;
+        if (solid[j * W + i]) return true;
+      }
+      return false;
     },
     /** 四角の辺のうち、同じ部屋の中を通る所(下がり天井の、段の位置)。戻り値: [[x1,y1,x2,y2], …] */
     steps(id, [x0, y0, x1, y1]) {
@@ -679,13 +700,16 @@ export function applyDoors(walls, scale, symbols, schedule, sill = 900) {
     usedO.add(o);
     usedS.add(s);
     o.key = s.key;
-    o.sill = win ? sill : 0;
+    o.sill = win ? sill : size.fig?.floor > 50 ? size.fig.floor : 0; // 点検口などは、姿図で床から上がっている
     o.top = o.sill + size.h;
+    if (size.fig) o.fig = size.fig;
+    if (size.hw) o.hw = size.hw;
     if (size.form) o.form = size.form;
     if (size.transom) o.transom = size.transom;
   }
   // 玄関などの大きなガラスの建具は、図面では何枚かに分かれている。1つの記号を、その幅の中の開口すべてに使う
   const big = symbols.filter((q) => /^SS/.test(q.type) && !usedS.has(q) && schedule.get(q.key)?.w >= 3000);
+  const group = new Map();
   for (const w of big.length ? out : []) {
     const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
     for (const o of w.openings) {
@@ -695,10 +719,63 @@ export function applyDoors(walls, scale, symbols, schedule, sill = 900) {
         .filter((k) => k.along < schedule.get(k.q.key).w / 2 && k.across < 2600).sort((p, q) => p.across - q.across)[0];
       if (!near) continue;
       usedO.add(o);
-      Object.assign(o, { key: near.q.key, sill: 0, top: schedule.get(near.q.key).h });
+      const size = schedule.get(near.q.key);
+      Object.assign(o, { key: near.q.key, sill: 0, top: size.h, ...(size.hw ? { hw: size.hw } : {}) });
+      if (!size.fig) continue;
+      // 姿図のうち、この開口に当たる範囲(記号の並びの端から測る)
+      if (!group.has(near.q)) group.set(near.q, []);
+      group.get(near.q).push({ o, w, fig: size.fig, s0: (w.x1 * ux + w.y1 * uy) * scale + o.a, s1: (w.x1 * ux + w.y1 * uy) * scale + o.b });
     }
   }
+  for (const list of group.values()) placeFigure(list, out, scale);
   return { walls: out, matched: usedO.size };
+}
+
+/** 何枚にも分かれたガラスの建具に、1つの姿図を割り当てる。左右は、姿図の開き戸と、平面図の戸の場所が合うほうにする。 */
+function placeFigure(list, walls, scale) {
+  const lo = Math.min(...list.map((g) => g.s0)), hi = Math.max(...list.map((g) => g.s1)), fig = list[0].fig, k = fig.w / (hi - lo);
+  if (!(k > 0.8 && k < 1.25)) return; // 平面図の幅と合わない
+  let flip = false;
+  const leaf = fig.leaves[0], w = list[0].w, L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+  if (leaf) {
+    const doors = walls.flatMap((v) => v.openings.filter((o) => o.leaves).map((o) => {
+      const l = Math.hypot(v.x2 - v.x1, v.y2 - v.y1) || 1, m = (o.a + o.b) / 2, x = v.x1 * scale + ((v.x2 - v.x1) / l) * m, y = v.y1 * scale + ((v.y2 - v.y1) / l) * m;
+      return { s: x * ux + y * uy, d: -(x - w.x1 * scale) * uy + (y - w.y1 * scale) * ux };
+    })).filter((p) => Math.abs(p.d) < 400 && p.s > lo && p.s < hi), at = lo + (leaf.x0 + leaf.x1) / 2 / k;
+    if (doors.length) flip = Math.abs(doors[0].s - at) > Math.abs(doors[0].s - (lo + hi - at));
+  }
+  const f = flip ? mirrorFigure(fig) : fig;
+  for (const g of list) Object.assign(g.o, { fig: f, part: [Math.round((g.s0 - lo) * k), Math.round((g.s1 - lo) * k)] });
+}
+
+/** 窓の外の側・額縁や水切りの寸法・巾木など、部屋の内と外で決まる細部を付ける。 */
+export function addTrim(walls, columns, scale, rooms, { sash = null, blind = null, base = null } = {}) {
+  const outAt = (w, s, d) => {
+    const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+    const x = w.x1 * scale + ux * s - uy * d, y = w.y1 * scale + uy * s + ux * d, side = Math.sign(d);
+    return rooms.outside(x, y) && !rooms.faces(x, y, -uy * side, ux * side);
+  };
+  const more = walls.map((w) => {
+    const L = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) * scale, far = w.thick / 2 + 450, n = Math.max(1, Math.round(L / 1000));
+    const ext = [1, -1].filter((side) => Array.from({ length: n }, (_, i) => outAt(w, ((i + 0.5) * L) / n, side * far)).filter(Boolean).length > n / 2);
+    const openings = w.openings.map((o) => {
+      if (o.type !== "window") return o;
+      const m = (o.a + o.b) / 2, out = [1, -1].filter((side) => outAt(w, m, side * far));
+      if (out.length !== 1) return o;
+      return { ...o, side: out[0], ...(sash ? { sash } : {}), ...(sash && blind ? { blind } : {}) };
+    });
+    return { ...w, openings, ...(base ? { base } : {}), ...(base && ext.length ? { ext } : {}) };
+  });
+  const cols = !base ? columns : columns.map((c) => {
+    const p = c.poly.map((q) => q.map((v) => v * scale)), mx = p.reduce((n, q) => n + q[0], 0) / p.length, my = p.reduce((n, q) => n + q[1], 0) / p.length;
+    const ext = p.map((q, i) => {
+      const r = p[(i + 1) % p.length], x = (q[0] + r[0]) / 2, y = (q[1] + r[1]) / 2, l = Math.hypot(x - mx, y - my) || 1;
+      const nx = (x - mx) / l, ny = (y - my) / l;
+      return rooms.outside(x + nx * 450, y + ny * 450) && !rooms.faces(x + nx * 450, y + ny * 450, nx, ny) ? i : -1;
+    }).filter((i) => i >= 0);
+    return { ...c, base, ...(ext.length ? { ext } : {}) };
+  });
+  return { walls: more, columns: cols };
 }
 
 /** いまの図面の、階と改修前/後。名前から読めなければ、図面の中の部屋番号(101 → 1階)と表題から決める。 */
@@ -724,7 +801,15 @@ export function readSheet(name, model, kind, now) {
     k = t ? t.kind : "detail";
     if (!k || (t && phaseOf(t.title) && phaseOf(t.title) !== phase)) return null;
   }
-  if (k === "schedule") return { name, kind: k, sizes: readSchedule(texts, phase) };
+  if (k === "schedule") {
+    const sizes = readSchedule(texts, phase), use = schedulePhase(texts, phase);
+    for (const [key, fig] of readFigures(model.entities, scale, texts, sizes, { isVisible, use })) sizes.get(key).fig = fig;
+    return { name, kind: k, sizes };
+  }
+  if (k === "sash") {
+    const sash = readSash(texts);
+    return sash ? { name, kind: k, sash } : null;
+  }
   if (k === "section") return { name, kind: k, ...readSection(texts, phase) };
   const at = phaseMap(texts), here = texts.filter((t) => { const p = at(t.x, t.y); return !p || p === phase; });
   const keep = here.filter((t) => ROOM.test(t.s) || NO_CEILING.test(t.s));
@@ -747,7 +832,7 @@ const PAD = 7000;
  * base: recognizeWalls の結果、scale: いまの図面の縮尺、texts: いまの図面の文字(実寸mm)
  */
 export function fitSet(sheets, base, scale, texts) {
-  const out = { merges: [], far: [], ceilings: [], symbols: [], sizes: new Map(), storeys: new Map(), window: null, texts: [...texts], lost: [] };
+  const out = { merges: [], far: [], ceilings: [], symbols: [], sizes: new Map(), storeys: new Map(), window: null, sash: null, base: null, blind: null, texts: [...texts], lost: [] };
   for (const s of sheets) if (s.walls) {
     const at = alignWalls(base, scale, s.walls, s.scale);
     if (!at || at.match < MATCH_OK) {
@@ -763,7 +848,10 @@ export function fitSet(sheets, base, scale, texts) {
     if (s.kind === "section") {
       for (const [f, h] of s.heights) if (!out.storeys.has(f)) out.storeys.set(f, h);
       out.window ??= s.window;
+      out.base ??= s.trim?.base ?? null;
+      out.blind ??= s.trim?.blind ?? null;
     }
+    if (s.kind === "sash") out.sash ??= s.sash;
     if (s.kind !== "plan" && s.kind !== "ceiling") continue;
     const list = alignByRooms(out.texts, s.texts);
     if (!list.length) out.lost.push(s.name);
@@ -823,8 +911,10 @@ export function buildSet(fit, r, scale, sill) {
     opened += g.opened;
   }
   const doors = applyDoors(out.walls, scale, fit.symbols, fit.sizes, sill);
-  const ceilings = fit.ceilings.length ? planCeilings(findRooms(out.walls, out.columns, scale), fit.ceilings, fit.texts) : null;
-  return { walls: ceilings ? openToCeiling(doors.walls, scale, ceilings.list) : doors.walls, columns: out.columns, added, opened, matched: doors.matched, ceilings };
+  const rooms = findRooms(out.walls, out.columns, scale), ceilings = fit.ceilings.length ? planCeilings(rooms, fit.ceilings, fit.texts) : null;
+  const done = addTrim(ceilings ? openToCeiling(doors.walls, scale, ceilings.list) : doors.walls, out.columns, scale, rooms, fit);
+  const drawn = done.walls.reduce((n, w) => n + w.openings.filter((o) => o.fig).length, 0);
+  return { ...done, added, opened, matched: doors.matched, drawn, ceilings };
 }
 
 /** 記号の付いた窓・扉で、いちばん多い高さ(記号の付いていない窓・扉の、はじめの値にする)。 */

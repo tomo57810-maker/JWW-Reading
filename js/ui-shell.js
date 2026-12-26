@@ -68,6 +68,7 @@ const MENUS = [
     { label: "壁を1枚ずつ起こす", icon: "wall", target: tool("wall") },
     { label: "配管を1本ずつ起こす", icon: "pipe", target: tool("pipe") },
     "-",
+    { label: "壁を透明にする", icon: "xray", run: "clear" },
     { label: "回す・動かす速さ", icon: "speed", run: "speed" },
   ] },
   { label: "設定", items: [
@@ -110,6 +111,7 @@ export function setupShell({ viewer, toolkit }) {
     zoomOut: () => viewer.zoomStep(1 / 1.5),
     zoomBack: () => viewer.backView(),
     speed: () => toolkit.three.openSpeed(),
+    clear: () => toolkit.three.openClear(),
     color: () => {
       if (toolkit.tools.mode !== "select") document.querySelector(tool("select")).click();
       $("t-color").click();

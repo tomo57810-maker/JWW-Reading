@@ -465,6 +465,8 @@ body[data-view="3d"] .ctrl { display: none; }
 .v3d-speed input { flex: 1; min-width: 0; max-width: 420px; height: 28px; accent-color: var(--accent); }
 .v3d-speed output { flex: none; width: 1.6em; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .v3d-speed .row { justify-content: flex-start; }
+#v3d-clear output { width: 3.2em; }
+.v3d-speed label.check input { flex: none; width: 20px; height: 20px; }
 .v3d-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 #v3d-canvas { display: block; touch-action: none; }
 .v3d-info { flex: none; padding: 4px 12px; font-size: 12px; color: var(--muted); background: var(--surface); border-top: 1px solid var(--line); }

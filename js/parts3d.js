@@ -6,10 +6,13 @@
 
 //   壁(自動): 図面から読み取った壁の芯線(seg)と、扉・窓の開口(openings)。柱は、四角(poly)を、高さぶん立ち上げる。
 //   配管(網): 節点(nodes)と辺(edges: [節点, 節点, 口径A])。曲がりは、曲げた管(エルボ)でつなぐ。立管(risers)は、risersTo の高さまで。
+import { buildDoor, buildOpenFrame, buildScreen, buildWindow } from "./fittings3d.js";
 import { odOf } from "./pipe-recognize.js";
 
 //   天井(自動): 部屋ごとの四角(rects: [[点×4], …])を、天井の高さ(z0)に置く。下がり天井(low)は、まわりの天井との段(steps: [[点, 点], …])を、top の高さまで立ち上げる。
 //   窓の形(openings の form): slide=引違い・swing=開き・fix=はめ殺し・louver=ガラリ。transom: 上の欄間 { h, bar: 下の枠の高さ, kind: glass・panel・louver }。
+//   扉・窓の細部(openings の fig: 姿図・hw: 金物と材質・leaves: 平面図の扉の向き・sash: 窓の納まり・side: 外の側・blind)は fittings3d.js が形にする。
+//   壁の細部: base=巾木の高さ、ext=建物の外になる側(1: 進む向きの左、-1: 右。巾木を付けない)。clear=この部品だけ透明にする。
 export const PART_KINDS = { wall: "壁・躯体", pipe: "配管", ceiling: "天井" };
 const ARC_STEP_DEG = 10; // 円弧を、この角度ごとの直線に分ける
 
@@ -122,7 +125,7 @@ export function isValidPart(p) {
   return Boolean(
     p && typeof p.id === "string" && Object.hasOwn(PART_KINDS, p.kind) && Array.isArray(p.ids) && p.ids.every(Number.isInteger) &&
       (p.path === undefined || (p.kind === "wall" && isPath(p.path))) &&
-      (p.seg === undefined || (p.kind === "wall" && nums(p.seg, 4) && p.thick > 0 && Array.isArray(p.openings) && p.openings.every((o) => o && Number.isFinite(o.a) && Number.isFinite(o.b)))) &&
+      (p.seg === undefined || (p.kind === "wall" && nums(p.seg, 4) && p.thick > 0 && Array.isArray(p.openings) && p.openings.every((o) => o && Number.isFinite(o.a) && Number.isFinite(o.b) && (o.fig === undefined || (Array.isArray(o.fig?.panes) && Array.isArray(o.fig.leaves) && o.fig.w > 0 && o.fig.h > 0))))) &&
       (p.kind !== "ceiling" || (Array.isArray(p.rects) && p.rects.length > 0 && p.rects.every((q) => isPath(q) && q.length === 4) && (p.steps === undefined || (Array.isArray(p.steps) && p.steps.every((q) => isPath(q) && q.length === 2) && Number.isFinite(p.top))))) &&
       (p.poly === undefined || (p.kind === "wall" && isPath(p.poly) && p.poly.length >= 3)) && (p.nodes === undefined || (p.kind === "pipe" && isNet(p))) &&
       Number.isFinite(p.z0) && (p.h === undefined || Number.isFinite(p.h)) && (p.dia === undefined || Number.isFinite(p.dia)) && (p.thick === undefined || Number.isFinite(p.thick))
@@ -160,17 +163,17 @@ export function segmentsOf(e) {
  * 部品から、3Dの形を作る。座標はメートル、Yが上(高さ)、Zは、平面図の下向き(平面図のYの逆)。
  * scale: 縮尺の分母(用紙mm → 実寸mm)。 entities: 編集後の図形(消した図形は null)。
  * 戻り値: { quads: [{c: [[x,y,z]×4], color, part, mat}], cyls: [{a, b, r, color, part}], spheres: [{c, r, color, part}],
- *          tubes: [{pts: [[x,y,z]…], r, color, part}], lines: [[p,q]…](輪郭線。ほかの壁の中に隠れる所は除いてある), ceilLines: 下がり天井の輪郭線 }
- * mat: "glass"(窓ガラス)・"door"(扉)・"frame"(窓の枠・欄間のパネル)・"ceiling"・"ceilingLow"(下がり天井)・"ceilingStep"(その段)。なければ、ふつうの面。
+ *          tubes: [{pts: [[x,y,z]…], r, color, part}], lines: [[p,q]…](壁の輪郭線。ほかの壁の中に隠れる所は除いてある), fitLines: 扉・窓の輪郭線, clearLines: 透明にした壁の輪郭線, ceilLines: 下がり天井の輪郭線 }
+ * mat: "glass"(ガラス)・"frost"(曇りガラス)・"door"(塗装の扉と枠)・"wood"・"sus"(ステンレス)・"frame"(アルミの枠)・"panel"(複合パネル)・"trim"(額縁・ブラインドボックス)・"hard"(取手などの金物)・"base"(巾木)・"ceiling"・"ceilingLow"(下がり天井)・"ceilingStep"(その段)。なければ、ふつうの面。
  */
 export function buildScene(parts, entities, { scale = 100 } = {}) {
   const s = scale / 1000; // 用紙mm → 実寸m
   const P = (x, y, zmm) => [x * s, zmm / 1000, -y * s];
-  const out = { quads: [], cyls: [], spheres: [], tubes: [], lines: [], ceilLines: [] };
+  const out = { quads: [], cyls: [], spheres: [], tubes: [], lines: [], fitLines: [], clearLines: [], ceilLines: [] };
   const solids = []; // 自動の壁・柱: 輪郭線を、互いに重なる所で切り取るため
   for (const part of parts) {
     const color = part.color ?? 7;
-    const meta = { color, part: part.id, kind: part.kind };
+    const meta = { color, part: part.id, kind: part.kind, ...(part.clear ? { clear: true } : {}) };
     const sources = part.ids.map((i) => entities[i]).filter(isPartSource);
     if (part.rects) {
       for (const q of part.rects) out.quads.push({ c: q.map(([x, y]) => P(x, y, part.z0)), ...meta, mat: part.low ? "ceilingLow" : "ceiling" });
@@ -279,7 +282,7 @@ function buildWall(part, scale, P, out, solids, meta) {
   const ux = (x2 - x1) / L, uy = (y2 - y1) / L, half = part.thick / scale / 2;
   const at = (s, d) => [x1 + ux * s - uy * d, y1 + uy * s + ux * d];
   const z0 = part.z0, z1 = z0 + (part.h ?? WALL_DEFAULTS.h);
-  const solid = { boxes: [], edges: [], order: solids.length };
+  const solid = { boxes: [], edges: [], order: solids.length, clear: part.clear };
   const box = (a, b, lo, hi, capA, capB) => {
     if (b - a < 1e-6 || hi - lo < 1) return;
     const f = [at(a, half), at(b, half), at(b, -half), at(a, -half)];
@@ -295,9 +298,9 @@ function buildWall(part, scale, P, out, solids, meta) {
     .map((o) => {
       const a = Math.max(0, o.a / scale), b = Math.min(L, o.b / scale);
       // 開口に、建具表から読んだ高さ(sill・top)があれば、それを使う。なければ、壁ごとの値
-      const lo = o.type === "window" ? clampTop(o.sill ?? part.sill ?? WALL_DEFAULTS.sill) : z0;
+      const lo = o.type === "window" ? clampTop(o.sill ?? part.sill ?? WALL_DEFAULTS.sill) : o.sill > 0 ? clampTop(o.sill) : z0; // 点検口の扉などは、床から上がっている
       const hi = clampTop(o.top ?? (o.type === "window" || o.type === "glass" ? (part.windowTop ?? WALL_DEFAULTS.windowTop) : (part.doorTop ?? WALL_DEFAULTS.doorTop)));
-      return { a, b, lo, hi: Math.max(lo, hi), type: o.type, form: o.form, transom: o.transom };
+      return { ...o, a, b, lo, hi: Math.max(lo, hi) };
     })
     .filter((o) => o.b - o.a > 1e-6 && o.hi > o.lo)
     .sort((p, q) => p.a - q.a);
@@ -325,17 +328,23 @@ function buildWall(part, scale, P, out, solids, meta) {
       line(at(e, half), at(e, -half), o.hi, o.hi);
       line(at(e, half), at(e, -half), o.lo, o.lo);
     }
-    // 窓ガラス・扉
-    if (o.type === "window") buildWindow(o, { at, P, out, meta, k: 1 / scale });
-    else if (o.type !== "open") {
-      const p = at(o.a, 0), q = at(o.b, 0);
-      out.quads.push({ c: [P(...p, o.lo), P(...q, o.lo), P(...q, o.hi), P(...p, o.hi)], ...meta, mat: o.type === "glass" ? "glass" : "door" });
-    }
+    // 扉・窓(寸法は、実寸mmで渡す)
+    const f = { ...o, a: o.a * scale, b: o.b * scale }, ctx = { at, P, out, meta, k: 1 / scale, thick: part.thick, z0 };
+    if (o.type === "window") buildWindow(f, ctx);
+    else if (o.type === "glass" || o.part) buildScreen(f, ctx);
+    else if (o.type === "open") {
+      if (o.hw?.form === "frame") buildOpenFrame(f, ctx);
+    } else buildDoor(f, ctx);
     s = Math.max(s, o.b);
   }
   if (s < L) {
     box(s, L, z0, z1, true, true);
     floor.push([s, L]);
+  }
+  // 巾木: 床に接している所の、部屋の側
+  if (part.base > 0) for (const side of [1, -1]) if (!part.ext?.includes(side)) for (const [a, b] of floor) {
+    const d0 = side * half, d1 = side * (half + 5 / scale), hi = Math.min(z0 + part.base, z1), p = at(a, d1), q = at(b, d1), r = at(b, d0), u = at(a, d0);
+    out.quads.push({ c: [P(...p, z0), P(...q, z0), P(...q, hi), P(...p, hi)], ...meta, mat: "base" }, { c: [P(...p, hi), P(...q, hi), P(...r, hi), P(...u, hi)], ...meta, mat: "base" });
   }
   for (const d of [half, -half]) {
     line(at(0, d), at(L, d), z1, z1);
@@ -356,77 +365,21 @@ function buildWall(part, scale, P, out, solids, meta) {
   solids.push(solid);
 }
 
-/**
- * 窓: 枠と、形に合わせた戸(引違いは、前後にずれた2枚)とガラスを作る。欄間があれば、その下に枠を通す。
- * o: { a, b(用紙mm), lo, hi(mm), form, transom }、k: 実寸mm → 用紙mm
- */
-function buildWindow(o, { at, P, out, meta, k }) {
-  const FRAME = 45, DEEP = 80, STILE = 45, SASH = 30;
-  // 箱: s0〜s1(壁に沿って)、d0〜d1(厚みの向き)、z0〜z1。表と裏、上下、左右
-  const bar = (s0, s1, d0, d1, z0, z1) => {
-    if (s1 - s0 < 1e-6 || z1 - z0 < 1) return;
-    const f = [at(s0, d0), at(s1, d0), at(s1, d1), at(s0, d1)], p = f.map(([x, y]) => P(x, y, z0)), q = f.map(([x, y]) => P(x, y, z1));
-    for (let i = 0; i < 4; i++) out.quads.push({ c: [p[i], p[(i + 1) % 4], q[(i + 1) % 4], q[i]], ...meta, mat: "frame" });
-    out.quads.push({ c: q, ...meta, mat: "frame" }, { c: p, ...meta, mat: "frame" });
-  };
-  const pane = (s0, s1, d, z0, z1) => {
-    const p = at(s0, d), q = at(s1, d);
-    out.quads.push({ c: [P(...p, z0), P(...q, z0), P(...q, z1), P(...p, z1)], ...meta, mat: "glass" });
-  };
-  const outline = (s0, s1, d, z0, z1) => {
-    const p = at(s0, d), q = at(s1, d), c = [P(...p, z0), P(...q, z0), P(...q, z1), P(...p, z1)];
-    for (let i = 0; i < 4; i++) out.lines.push([c[i], c[(i + 1) % 4]]);
-  };
-  const ring = (s0, s1, d0, d1, z0, z1, w) => {
-    const v = w * k;
-    bar(s0, s0 + v, d0, d1, z0, z1);
-    bar(s1 - v, s1, d0, d1, z0, z1);
-    bar(s0 + v, s1 - v, d0, d1, z0, z0 + w);
-    bar(s0 + v, s1 - v, d0, d1, z1 - w, z1);
-    for (const d of [d0, d1]) outline(s0 + v, s1 - v, d, z0 + w, z1 - w);
-  };
-  const wide = (o.b - o.a) / k, high = o.hi - o.lo, half = (DEEP / 2) * k;
-  if (wide < 250 || high < 250) return pane(o.a, o.b, 0, o.lo, o.hi); // 小さい窓は、ガラスだけ
-  ring(o.a, o.b, -half, half, o.lo, o.hi, FRAME);
-  const a = o.a + FRAME * k, b = o.b - FRAME * k, z0 = o.lo + FRAME;
-  let z1 = o.hi - FRAME;
-  const louver = (lo, hi) => {
-    for (let z = lo; z + 25 < hi; z += 75) bar(a, b, -half * 0.5, half * 0.5, z, z + 25);
-  };
-  const t = o.transom;
-  if (t && t.h + t.bar < high - 300) {
-    const top = o.hi - t.h; // 欄間の下
-    bar(a, b, -half, half, top - t.bar, top);
-    for (const d of [-half, half]) outline(a, b, d, top - t.bar, top);
-    if (t.kind === "panel") bar(a, b, -half * 0.4, half * 0.4, top, z1);
-    else if (t.kind === "louver") louver(top, z1);
-    else pane(a, b, 0, top, z1);
-    z1 = top - t.bar;
-  }
-  const mid = (a + b) / 2, st = STILE * k, sa = SASH * k;
-  const leaf = (s0, s1, d) => {
-    ring(s0, s1, d - sa / 2, d + sa / 2, z0, z1, STILE);
-    pane(s0 + st, s1 - st, d, z0 + STILE, z1 - STILE);
-  };
-  if (o.form === "slide") {
-    leaf(a, mid + st / 2, sa * 0.6);
-    leaf(mid - st / 2, b, -sa * 0.6);
-  } else if (o.form === "swing") {
-    if (wide > 1100) {
-      leaf(a, mid, 0);
-      leaf(mid, b, 0);
-    } else leaf(a, b, 0);
-  } else if (o.form === "louver") louver(z0, z1);
-  else pane(a, b, 0, z0, z1);
-}
-
 /** 柱: 四角を、高さぶん立ち上げる。 */
 function buildPillar(part, P, out, solids, meta) {
   const z0 = part.z0, z1 = z0 + (part.h ?? WALL_DEFAULTS.h), n = part.poly.length;
   const lo = part.poly.map(([x, y]) => P(x, y, z0)), hi = part.poly.map(([x, y]) => P(x, y, z1));
-  const solid = { boxes: [{ f: part.poly, z0, z1 }], edges: [], order: solids.length };
+  const solid = { boxes: [{ f: part.poly, z0, z1 }], edges: [], order: solids.length, clear: part.clear };
+  let area = 0;
+  for (let k = 0; k < n; k++) area += part.poly[k][0] * part.poly[(k + 1) % n][1] - part.poly[(k + 1) % n][0] * part.poly[k][1];
   for (let k = 0; k < n; k++) {
     const m = (k + 1) % n;
+    if (part.base > 0 && !part.ext?.includes(k)) {
+      // 巾木(ext: 建物の外を向いている辺の番号)
+      const [ax, ay] = part.poly[k], [bx, by] = part.poly[m], l = Math.hypot(bx - ax, by - ay) || 1, g = ((area > 0 ? 1 : -1) * 0.005) / l, zt = Math.min(z0 + part.base, z1);
+      const p = [P(ax, ay, z0), P(bx, by, z0), P(bx, by, zt), P(ax, ay, zt)].map(([x, y, z]) => [x + (by - ay) * g, y, z + (bx - ax) * g]);
+      out.quads.push({ c: p, ...meta, mat: "base" });
+    }
     out.quads.push({ c: [lo[k], lo[m], hi[m], hi[k]], ...meta });
     solid.edges.push([part.poly[k], part.poly[m], z0, z0], [part.poly[k], part.poly[m], z1, z1], [part.poly[k], part.poly[k], z0, z1]);
   }
@@ -462,7 +415,7 @@ function insideRange(p, q, f, eps) {
 }
 
 /** 壁どうしが重なる所の、中に隠れる輪郭線を切り取って、出す。 */
-function trimLines(solids, P, out) {
+function trimLines(solids, P, all) {
   const cell = 25, grid = new Map();
   const span = (pts) => [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
   const cells = (b, fn) => {
@@ -476,6 +429,7 @@ function trimLines(solids, P, out) {
     });
   }
   for (const s of solids) {
+    const out = { lines: s.clear ? all.clearLines : all.lines };
     for (const [p, q, za, zb] of s.edges) {
       const near = new Set();
       cells(span([p, q]), (k) => grid.get(k)?.forEach((b) => b.order !== s.order && near.add(b)));

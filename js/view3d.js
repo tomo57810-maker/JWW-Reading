@@ -6,9 +6,15 @@ import { segmentsOf } from "./parts3d.js";
 const WALL_DEFAULT = [206, 210, 214];
 const PIPE_DEFAULT = [30, 111, 217];
 const GLASS = [120, 190, 235];
-const DOOR = [176, 140, 98];
 const CEILING = [246, 243, 232];
-const FRAME = [226, 230, 234]; // 窓の枠・欄間のパネル
+// 扉・窓・巾木の、部品ごとの色と質感 [色, ざらつき, 金属らしさ]
+const FITTING = {
+  door: [[226, 214, 190], 0.6, 0], wood: [[186, 146, 100], 0.75, 0], sus: [[182, 188, 195], 0.32, 0.12], frame: [[204, 209, 215], 0.4, 0.08],
+  panel: [[232, 235, 238], 0.6, 0], trim: [[222, 225, 228], 0.5, 0.04], hard: [[150, 156, 164], 0.28, 0.15], base: [[128, 118, 106], 0.85, 0],
+};
+const isFitting = (kind) => Object.hasOwn(FITTING, kind) && kind !== "base";
+const isGlass = (kind) => kind === "glass" || kind === "frost";
+const CLEAR = 0.14; // 「この壁を透明に」にした部品の濃さ
 const isCeiling = (kind) => kind.startsWith("ceiling");
 const TUBE_SIDES = 14;
 const TAP_PX = 8; // 指がこれ以上動いたら、タップではなく、回す・動かす操作
@@ -16,8 +22,8 @@ const MAX_TEXTURE = 4096;
 
 function partColor(s) {
   if (s.mat === "glass") return GLASS;
-  if (s.mat === "door") return DOOR;
-  if (s.mat === "frame") return FRAME;
+  if (s.mat === "frost") return [214, 228, 236];
+  if (Object.hasOwn(FITTING, s.mat ?? "")) return FITTING[s.mat][0];
   if (s.mat && isCeiling(s.mat)) return CEILING;
   const aci = s.color;
   if (!Number.isInteger(aci) || aci === 7 || aci === 0) return s.kind === "pipe" ? PIPE_DEFAULT : WALL_DEFAULT;
@@ -34,7 +40,7 @@ export class View3D {
     this.bounds = null; // 部品を囲む箱(m)
     this.planBounds = null;
     this.selected = null;
-    this.xray = false;
+    this.walls = { alpha: 1, fittings: false }; // 壁の濃さ(1=ふつう、0=見えない)、扉・窓も同じように透明にするか
     this.ceiling = true; // 天井を出す
     this.pickables = []; // { mesh, starts, ids }: 三角形の番号から、部品を引く表
     this.raf = 0;
@@ -57,10 +63,13 @@ export class View3D {
     this.scene = new T.Scene();
     this.scene.background = new T.Color(0xeef1f5);
     this.camera = new T.PerspectiveCamera(40, 1, 0.05, 5000);
-    this.scene.add(new T.HemisphereLight(0xffffff, 0x9aa2b0, 1.9));
-    const sun = new T.DirectionalLight(0xffffff, 1.7);
-    sun.position.set(-7, 12, 5);
-    this.scene.add(sun);
+    this.scene.add(new T.HemisphereLight(0xffffff, 0xb9bfc9, 2.2));
+    // 日の当たる側と、反対側から当てる弱い光(部屋の中や、陰になる面の細部も見えるように)
+    for (const [power, ...at] of [[1.5, -7, 12, 5], [0.7, 8, 5, -6]]) {
+      const sun = new T.DirectionalLight(0xffffff, power);
+      sun.position.set(...at);
+      this.scene.add(sun);
+    }
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
@@ -109,10 +118,11 @@ export class View3D {
       let best = null;
       for (const p of this.pickables) {
         if (isCeiling(p.kind) && !this.ceiling) continue;
+        if (!p.mesh.visible) continue;
         const hit = ray.intersectObject(p.mesh, false)[0];
         if (!hit) continue;
         // 壁を透かしているときは、配管を先に選ぶ
-        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0) + (p.last ? 1e7 : 0);
+        const d = hit.distance + (this.xray && p.kind !== "pipe" ? 1e6 : 0) + (p.clear ? 2e6 : 0) + (p.last ? 1e7 : 0);
         if (!best || d < best.d) best = { d, id: p.idAt(hit.faceIndex), kind: p.kind, at: hit.point };
       }
       return best;
@@ -158,8 +168,8 @@ export class View3D {
     const groups = new Map();
     const groupOf = (s) => {
       const rgb = partColor(s), kind = s.mat ?? s.kind;
-      const k = `${rgb.join(",")}|${kind}`;
-      if (!groups.has(k)) groups.set(k, { rgb, kind, pos: [], nor: [], starts: [], ids: [] });
+      const k = `${rgb.join(",")}|${kind}|${s.clear ? 1 : 0}`;
+      if (!groups.has(k)) groups.set(k, { rgb, kind, one: Boolean(s.clear), pos: [], nor: [], starts: [], ids: [] });
       const g = groups.get(k);
       if (g.ids.at(-1) !== s.part) {
         g.starts.push(g.pos.length / 9);
@@ -239,14 +249,15 @@ export class View3D {
       const geo = new T.BufferGeometry();
       geo.setAttribute("position", new T.Float32BufferAttribute(g.pos, 3));
       geo.setAttribute("normal", new T.Float32BufferAttribute(g.nor, 3));
-      const clear = g.kind === "glass", flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
+      const clear = isGlass(g.kind), fit = FITTING[g.kind], flat = g.kind === "ceiling" || g.kind === "ceilingLow", low = g.kind === "ceilingLow";
       const mat = flat ? new T.MeshBasicMaterial({ color: low ? 0xdcd5c0 : 0xe9e6da, side: T.BackSide }) : g.kind === "ceilingStep" ? new T.MeshBasicMaterial({ color: 0xcfc7ae, side: T.DoubleSide }) : new T.MeshStandardMaterial({
         color: new T.Color().setRGB(g.rgb[0] / 255, g.rgb[1] / 255, g.rgb[2] / 255, T.SRGBColorSpace), side: T.DoubleSide,
-        roughness: g.kind === "pipe" ? 0.45 : 0.9, metalness: 0, transparent: clear, opacity: clear ? 0.35 : 1, depthWrite: !clear,
+        roughness: g.kind === "pipe" ? 0.45 : fit ? fit[1] : clear ? 0.15 : 0.9, metalness: fit ? fit[2] : 0, transparent: clear, opacity: 1, depthWrite: !clear,
         polygonOffset: g.kind !== "pipe", polygonOffsetFactor: 1, polygonOffsetUnits: 1, // 輪郭線が、面に埋もれないように
       });
       const mesh = new T.Mesh(geo, mat);
       mesh.userData.kind = g.kind;
+      mesh.userData.one = g.one;
       this.partsGroup.add(mesh);
       let top = null;
       if (flat) {
@@ -258,7 +269,7 @@ export class View3D {
       }
       const { starts, ids } = g;
       for (const m of top ? [mesh, top] : [mesh]) this.pickables.push({
-        mesh: m, kind: g.kind, last: m === top, // 上から見た天井は、ほかに何もない所でだけ選ぶ
+        mesh: m, kind: g.kind, clear: g.one, last: m === top, // 上から見た天井は、ほかに何もない所でだけ選ぶ
         idAt(face) {
           let lo = 0, hi = starts.length - 1;
           while (lo < hi) {
@@ -271,15 +282,17 @@ export class View3D {
       });
     }
     // 輪郭線
-    const edge = [];
-    for (const [a, b] of shapes.lines ?? []) edge.push(...a, ...b);
-    for (const q of shapes.quads) if (q.outline) for (let i = 0; i < 4; i++) edge.push(...q.c[i], ...q.c[(i + 1) % 4]);
-    if (edge.length) {
-      const geo = new T.BufferGeometry();
-      geo.setAttribute("position", new T.Float32BufferAttribute(edge, 3));
-      this.edges = new T.LineSegments(geo, new T.LineBasicMaterial({ color: 0x4a5260 }));
-      this.partsGroup.add(this.edges);
-    } else this.edges = null;
+    const boxes = [];
+    for (const q of shapes.quads) if (q.outline && !q.clear) for (let i = 0; i < 4; i++) boxes.push([q.c[i], q.c[(i + 1) % 4]]);
+    for (const [kind, list, color] of [["edges", [...(shapes.lines ?? []), ...boxes], 0x4a5260], ["fitEdges", shapes.fitLines ?? [], 0x7d8490], ["clearEdges", shapes.clearLines ?? [], 0x4a5260]]) {
+      if (!list.length) continue;
+      const geo = new T.BufferGeometry(), pos = new Float32Array(list.length * 6);
+      list.forEach(([a, b], i) => pos.set([a[0], a[1], a[2], b[0], b[1], b[2]], i * 6));
+      geo.setAttribute("position", new T.BufferAttribute(pos, 3));
+      const line = new T.LineSegments(geo, new T.LineBasicMaterial({ color }));
+      line.userData.kind = kind;
+      this.partsGroup.add(line);
+    }
     if (shapes.ceilLines?.length) {
       const geo = new T.BufferGeometry();
       geo.setAttribute("position", new T.Float32BufferAttribute(shapes.ceilLines.flat(2), 3));
@@ -288,24 +301,36 @@ export class View3D {
       this.partsGroup.add(line);
     }
     this.#boundsFrom(shapes);
-    this.setXray(this.xray);
+    this.setWalls(this.walls);
     this.setCeiling(this.ceiling);
     this.select(this.selected);
   }
 
-  /** 壁を透かして、中の配管を見えるようにする。 */
-  setXray(on) {
-    this.xray = on;
-    for (const m of this.partsGroup?.children ?? []) {
-      if (m === this.edges) {
-        m.material.transparent = on;
-        m.material.opacity = on ? 0.35 : 1;
-      } else if (m.userData.kind === "wall" || m.userData.kind === "door" || m.userData.kind === "frame") {
-        m.material.transparent = on;
-        m.material.opacity = on ? 0.16 : 1;
-        m.material.depthWrite = !on;
-      } else if (m.userData.kind === "glass") m.material.opacity = on ? 0.12 : 0.35;
+  /** 壁を透かしているか(透かしているときは、向こうの配管を先に選ぶ)。 */
+  get xray() {
+    return this.walls.alpha < 0.95;
+  }
+
+  /** 壁の濃さを変える。alpha: 1=ふつう、0=見えない。fittings: 扉・窓も、いっしょに透明にする。 */
+  setWalls({ alpha, fittings }) {
+    this.walls = { alpha, fittings };
+    const put = (m, a, solid = 1) => {
+      const o = Math.max(0, Math.min(1, a * solid));
+      m.visible = o > 0.01;
+      m.material.transparent = o < 0.99;
+      m.material.opacity = o;
+      if (!m.isLineSegments) m.material.depthWrite = o >= 0.99;
       m.material.needsUpdate = true;
+    };
+    const fit = fittings ? alpha : 1;
+    for (const m of this.partsGroup?.children ?? []) {
+      const { kind, one } = m.userData;
+      if (kind === "edges") put(m, alpha >= 0.95 ? 1 : alpha <= 0 ? 0 : 0.25 + alpha * 0.5);
+      else if (kind === "fitEdges") put(m, fit >= 0.95 ? 0.55 : fit <= 0 ? 0 : 0.2 + fit * 0.4);
+      else if (kind === "clearEdges") put(m, Math.min(0.4, alpha <= 0 ? 0 : 1));
+      else if (kind === "wall" || kind === "base") put(m, one ? Math.min(CLEAR, alpha) : alpha);
+      else if (isFitting(kind)) put(m, one ? Math.min(CLEAR * 1.6, fit) : fit);
+      else if (isGlass(kind)) put(m, one ? Math.min(0.5, fit) : fit, kind === "frost" ? 0.72 : 0.35);
     }
     this.dirty = true;
   }
