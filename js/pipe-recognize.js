@@ -16,11 +16,6 @@ export function systemOf(name) {
 
 const clean = (t) => (t ?? "").normalize("NFKC").trim();
 
-/** 図面に「床下配管」と書いてあるか。 */
-export function isUnderFloor(entities) {
-  return entities.some((e) => e && e.type === "TEXT" && /床下配管|床下ﾋﾟｯﾄ|床下ピット|ピット配管|ﾋﾟｯﾄ配管/.test(e.content ?? ""));
-}
-
 /** 配管らしいレイヤの一覧: [{layer, name, system, len(実寸mm)}] */
 export function findPipeLayers(entities, { scale = 100, bounds = null, isVisible = () => true, names = new Map() } = {}) {
   const len = new Map();
@@ -85,21 +80,62 @@ const mk = (x1, y1, x2, y2, color) => {
   return { x1, y1, x2, y2, len, ux: (x2 - x1) / len, uy: (y2 - y1) / len, color };
 };
 
-/** 同じ直線の上の切れ端を、1本の管につなぐ。texts: 文字の位置(文字の所の切れ目をつなぐため)。 */
-function mergeRuns(lines, texts) {
+/** 継手の印(管に直交する短い線)を見分ける。となりの管の印と、一直線に並ぶことが多いので、1本の管としてつながないようにする。 */
+function markTicks(lines) {
+  const grid = new Grid(500), tips = new Grid(300), cand = new Set();
+  for (const l of lines) {
+    grid.addLine(l, l.x1, l.y1, l.x2, l.y2);
+    for (const [x, y] of [[l.x1, l.y1], [l.x2, l.y2]]) tips.add({ x, y, l }, x, y, x, y);
+  }
+  for (const l of lines) {
+    if (l.len > 330 || l.len < 40 || l.corner) continue;
+    const mx = (l.x1 + l.x2) / 2, my = (l.y1 + l.y2) / 2;
+    if ([...grid.find(mx, my, 40)].some((q) => {
+      if (q === l || q.len < l.len || Math.abs(q.ux * l.ux + q.uy * l.uy) > 0.3) return false;
+      const t = crossT(l, q), p = project(q, mx, my);
+      return t !== null && Math.abs(t - l.len / 2) < l.len * 0.16 && p.t > -20 && p.t < q.len + 20;
+    })) cand.add(l);
+  }
+  // 一点鎖線などの切れ端は、前後に、同じ向きの線が続く
+  for (const l of cand) {
+    const dash = [[l.x1, l.y1], [l.x2, l.y2]].some(([x, y]) => [...tips.find(x, y, 150)].some((p) => p.l !== l && !cand.has(p.l) && p.l.len > 40 && Math.abs(p.l.ux * l.uy - p.l.uy * l.ux) < 0.03 && project(l, p.x, p.y).off < 6 && Math.hypot(p.x - x, p.y - y) < 150));
+    l.tick = !dash;
+  }
+}
+
+/** 弁・コックの記号(とがった三角)の線を除く。長さの同じ2本が、するどい角度で出会う形は、管にはない。 */
+export function dropArrows(lines) {
+  const tips = new Grid(200), out = new Set();
+  const cand = lines.filter((l) => l.len > 90 && l.len < 650);
+  for (const l of cand) for (const [x, y, k] of [[l.x1, l.y1, 1], [l.x2, l.y2, -1]]) tips.add({ x, y, l, ux: l.ux * k, uy: l.uy * k }, x, y, x, y);
+  for (const l of cand) for (const [x, y, k] of [[l.x1, l.y1, 1], [l.x2, l.y2, -1]]) for (const p of tips.find(x, y, 4)) {
+    if (p.l === l || Math.hypot(p.x - x, p.y - y) > 4 || Math.abs(p.l.len - l.len) > l.len * 0.04) continue;
+    const c = p.ux * l.ux * k + p.uy * l.uy * k;
+    if (c > 0.35 && c < 0.985) out.add(l).add(p.l);
+  }
+  return out.size ? lines.filter((l) => !out.has(l)) : lines;
+}
+
+/** 同じ直線の上の切れ端を、1本の管につなぐ。texts: 文字の位置と大きさ(文字の所の切れ目をつなぐため)。rounds: 立管の丸(丸の所で切れている管は、丸へつながる)。 */
+function mergeRuns(lines, texts, rounds = []) {
+  markTicks(lines);
+  const marks = new Grid(500);
+  rounds.forEach((c) => marks.add(c, c.x, c.y, c.x, c.y));
+  const atRound = (x, y) => [...marks.find(x, y, 220)].some((c) => Math.hypot(c.x - x, c.y - y) < c.r + 45);
   // 曲がり角: 向きの違う、長い線の端があるところ。ここでは、すき間を越えてつながない
   const ends = new Grid(500);
   for (const l of lines) if (l.len > 250 || l.corner) for (const [x, y] of [[l.x1, l.y1], [l.x2, l.y2]]) ends.add({ x, y, l }, x, y, x, y);
   const turnsAt = (x, y, l) => [...ends.find(x, y, 30)].some((p) => p.l !== l && Math.hypot(p.x - x, p.y - y) < 30 && Math.abs(p.l.ux * l.uy - p.l.uy * l.ux) > 0.2);
   const groups = new Map();
   for (const l of lines) {
+    if (l.tick) continue;
     let a = (Math.atan2(l.uy, l.ux) * 180) / Math.PI;
     if (a < 0) a += 180;
     const k = `${Math.round(a) % 180}${l.style ? `|${l.style}` : ""}`; // 1度きざみ(文字から見つけた管は、線種ごと)
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(l);
   }
-  const out = [];
+  const out = lines.filter((l) => l.tick).map((l) => ({ ...l, parts: 1 }));
   for (const [name, ls] of groups) {
     const deg = parseInt(name, 10);
     const best = ls.reduce((p, q) => (q.len > p.len ? q : p));
@@ -133,7 +169,11 @@ function mergeRuns(lines, texts) {
           if (free && gap <= 420) join = true;
           else if (free) {
             const mx = (ex + sx) / 2, my = (ey + sy) / 2;
-            join = [...texts.find(mx, my, 700)].some((p) => Math.hypot(p.x - mx, p.y - my) < Math.max(450, gap * 0.4));
+            // 切れ目が、文字の大きさに見合うときだけ、つなぐ
+            if (!atRound(ex, ey) && !atRound(sx, sy)) join = [...texts.find(mx, my, 700)].some((p) => {
+              const f = Math.abs(p.ux * c + p.uy * n), side = Math.sqrt(1 - Math.min(1, f * f)), along = p.w * f + p.h * side, off = Math.abs(-(p.x - mx) * n + (p.y - my) * c);
+              return gap < along + p.h * 2.6 && Math.abs((p.x - mx) * c + (p.y - my) * n) < gap / 2 && off < (p.w * side + p.h * f) / 2 + p.h;
+            });
           }
         }
         if (join) {
@@ -155,7 +195,21 @@ function mergeRuns(lines, texts) {
   return out;
 }
 
-/** 短い線に分けて描かれた円・円弧(立管の記号)を見つけ、円にする。使った線は除く。 */
+/** 点の並びに、円を当てはめる(最小二乗)。 */
+function fitCircle(pts) {
+  const mx = pts.reduce((n, p) => n + p[0], 0) / pts.length, my = pts.reduce((n, p) => n + p[1], 0) / pts.length;
+  let suu = 0, svv = 0, suv = 0, su3 = 0, sv3 = 0;
+  for (const [x, y] of pts) {
+    const u = x - mx, v = y - my, w = u * u + v * v;
+    suu += u * u; svv += v * v; suv += u * v; su3 += u * w; sv3 += v * w;
+  }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1) return null;
+  const uc = (su3 * svv - sv3 * suv) / (2 * det), vc = (sv3 * suu - su3 * suv) / (2 * det);
+  return { x: mx + uc, y: my + vc, r: Math.sqrt(uc * uc + vc * vc + (suu + svv) / pts.length) };
+}
+
+/** 短い線に分けて描かれた円・円弧(立管の記号)を見つけ、円にする。使った線は除く。open: 一部が切れた円(管の高さが変わる所の記号)。 */
 function polyCircles(lines, circles) {
   const tiny = lines.filter((l) => l.len < 48);
   if (tiny.length < 5) return lines;
@@ -186,22 +240,46 @@ function polyCircles(lines, circles) {
       }
     }
     if (group.length < 5) continue;
-    // 円の当てはめ(最小二乗)
-    const pts = group.flatMap((k) => [[tiny[k].x1, tiny[k].y1], [tiny[k].x2, tiny[k].y2]]);
-    const mx = pts.reduce((n, p) => n + p[0], 0) / pts.length, my = pts.reduce((n, p) => n + p[1], 0) / pts.length;
-    let suu = 0, svv = 0, suv = 0, su3 = 0, sv3 = 0;
-    for (const [x, y] of pts) {
-      const u = x - mx, v = y - my, w = u * u + v * v;
-      suu += u * u; svv += v * v; suv += u * v; su3 += u * w; sv3 += v * w;
+    const ends = (i) => [[tiny[i].x1, tiny[i].y1], [tiny[i].x2, tiny[i].y2]], offOf = (i, c) => Math.max(...ends(i).map(([x, y]) => Math.abs(Math.hypot(x - c.x, y - c.y) - c.r)));
+    const accept = (part, { x: cx, y: cy, r }) => {
+      // 円のまわりを、どれだけ描いてあるか
+      const span = new Set(part.map((i) => Math.floor(((Math.atan2((tiny[i].y1 + tiny[i].y2) / 2 - cy, (tiny[i].x1 + tiny[i].x2) / 2 - cx) / Math.PI + 1) * 12)) % 24));
+      part.forEach((k) => used.add(tiny[k]));
+      if (!circles.some((c) => Math.hypot(c.x - cx, c.y - cy) < 25)) circles.push({ x: cx, y: cy, r, open: span.size < 22 });
+    };
+    // 円につながった管の切れ端が混ざっているときは、いちばん外れた線から除いて、やり直す
+    let part = group, fit = null;
+    for (let k = 0; k < 6 && part.length >= 5; k++) {
+      fit = fitCircle(part.flatMap(ends));
+      if (!fit) break;
+      const off = part.map((i) => offOf(i, fit)), worst = Math.max(...off);
+      if (worst <= 4) break;
+      fit = null;
+      part = part.filter((_, i) => off[i] !== worst);
     }
-    const det = suu * svv - suv * suv;
-    if (Math.abs(det) < 1) continue;
-    const uc = (su3 * svv - sv3 * suv) / (2 * det), vc = (sv3 * suu - su3 * suv) / (2 * det);
-    const cx = mx + uc, cy = my + vc, r = Math.sqrt(uc * uc + vc * vc + (suu + svv) / pts.length);
-    if (!(r >= 25 && r <= 170)) continue;
-    if (pts.some(([x, y]) => Math.abs(Math.hypot(x - cx, y - cy) - r) > 4)) continue;
-    group.forEach((k) => used.add(tiny[k]));
-    if (!circles.some((c) => Math.hypot(c.x - cx, c.y - cy) < 25)) circles.push({ x: cx, y: cy, r });
+    if (fit && fit.r >= 25 && fit.r <= 170 && part.length >= group.length * 0.6) {
+      accept(part, fit);
+      continue;
+    }
+    // となりの円と、ふれ合って描いてある(管が何本も並ぶ所): 1つずつ見つける
+    let left = group, seed = 7;
+    const pick = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let round = 0; round < 8 && left.length >= 15; round++) {
+      let best = null;
+      for (let k = 0; k < 120; k++) {
+        const c = fitCircle([0, 1, 2].flatMap(() => ends(left[pick(left.length)])));
+        if (!c || !(c.r >= 25 && c.r <= 170)) continue;
+        const inn = left.filter((i) => offOf(i, c) < 3);
+        if (inn.length >= 12 && (!best || inn.length > best.length)) best = inn;
+      }
+      const c = best && fitCircle(best.flatMap(ends));
+      if (!c || !(c.r >= 25 && c.r <= 170) || best.some((i) => offOf(i, c) > 4)) break;
+      const wide = new Set(best.map((i) => Math.floor(((Math.atan2(tiny[i].y1 - c.y, tiny[i].x1 - c.x) / Math.PI + 1) * 12)) % 24)).size;
+      if (wide < 14) break; // 半分より少ない: 丸めた角など
+      accept(best, c);
+      const got = new Set(best);
+      left = left.filter((i) => !got.has(i));
+    }
   }
   return used.size ? lines.filter((l) => !used.has(l)) : lines;
 }
@@ -755,7 +833,8 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
     return [k, n >= all * 0.8 ? letters.find((t) => t.system.key === key).system : null];
   }));
   const LOOSE = "*文字";
-  const lines = new Map(), circles = new Map(), rounds = [];
+  const lines = new Map(), circles = new Map(), rounds = [], bits = [];
+  const looseColors = new Set([...loose].map((k) => k.slice(k.lastIndexOf("|") + 1)));
   const texts = new Grid(1000);
   for (const e of entities) {
     if (!e || !isVisible(e)) continue;
@@ -763,10 +842,16 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       const t = clean(e.content);
       if (!t || t.length > 6) continue;
       const x = ((e.x + (e.end_x ?? e.x)) / 2) * scale, y = ((e.y + (e.end_y ?? e.y)) / 2) * scale;
-      texts.add({ x, y }, x, y, x, y);
+      const a = ((e.rotation ?? 0) * Math.PI) / 180, h = (e.height || 2.5) * scale;
+      texts.add({ x, y, h, w: Math.max(h * 0.6, Math.hypot((e.end_x ?? e.x) - e.x, (e.end_y ?? e.y) - e.y) * scale), ux: Math.cos(a), uy: Math.sin(a) }, x, y, x, y);
       continue;
     }
-    if (loose.size && e.type === "CIRCLE" && e.radius * scale >= 25 && e.radius * scale <= 170) rounds.push({ x: e.center_x * scale, y: e.center_y * scale, r: e.radius * scale });
+    if (loose.size && e.type === "CIRCLE" && e.radius * scale >= 25 && e.radius * scale <= 170) {
+      // 立管の印とみなすのは、管と同じ色・同じレイヤの丸か、立管のレイヤの丸だけ。ほかの丸(流しの排水口・機器の記号)は、管の端に近くても、立管ではない
+      const sure = RISER.test(names.get(e.layer) ?? e.layer) || looseColors.has(String(e.color)) || looseLayers.has(e.layer);
+      rounds.push({ x: e.center_x * scale, y: e.center_y * scale, r: e.radius * scale, sure });
+    }
+    if (loose.size && e.type === "LINE" && RISER.test(names.get(e.layer) ?? e.layer) && !loose.has(`${e.layer}|${e.color}`) && Math.hypot(e.x2 - e.x1, e.y2 - e.y1) * scale < 48) bits.push(mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color));
     if (loose.has(`${e.layer}|${e.color}`) && e.type === "LINE" && !outside(e, bounds)) {
       const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color);
       if (l.len >= 2) {
@@ -797,8 +882,13 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       else circles.get(e.layer).push(c);
     }
   }
-  if (spare.length) addTouching(lines.get(LOOSE), spare);
-  const merged = [], allRounds = rounds;
+  if (spare.length) addTouching(lines.get(LOOSE), notLeaders(spare, words));
+  if (bits.length) {
+    const arcs = [];
+    polyCircles(bits, arcs);
+    rounds.push(...arcs.map((c) => ({ ...c, sure: true })));
+  }
+  const merged = [], allRounds = rounds.filter((c) => c.sure), slashed = slashFinder(entities, scale, isVisible);
   // 系統の札を引き出した線・上下の階の図を結ぶ線は、建物の向きから30度・60度などのきりのよい角度で引く。管ではないので除く
   const dirOf = (ux, uy) => ((((Math.atan2(uy, ux) * 180) / Math.PI) % 45) + 45) % 45;
   let facing = null; // 建物の向き(長い線の、いちばん多い向き。45度おき)
@@ -815,7 +905,9 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
   };
   for (const [layer, ls] of lines) {
     const rounds = layer === LOOSE ? joinRounds(loose.size ? allRounds : []) : [...(circles.get(layer) ?? [])];
-    const runs = mergeRuns(polyCircles(sharpenCorners(ls), rounds), texts);
+    const plain = polyCircles(sharpenCorners(dropArrows(ls)), rounds);
+    for (let i = rounds.length - 1; i >= 0; i--) if (slashed(rounds[i])) rounds.splice(i, 1);
+    const runs = mergeRuns(plain, texts, rounds);
     const tint = new Map();
     for (const r of runs) if (r.len > 600) tint.set(r.color, (tint.get(r.color) ?? 0) + r.len);
     merged.push({ layer, rounds, runs, main: [...tint].sort((p, q) => q[1] - p[1])[0]?.[0] });
@@ -871,7 +963,8 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
     for (const edges of comp.values()) {
       const len = edges.reduce((n, e) => n + e.len, 0);
       const inNet = new Set(edges.flatMap((e) => [e.a, e.b]));
-      const rs = net.risers.filter((c) => c.used && inNet.has(net.find(c.n)));
+      // 一部が切れた円で、管が通りぬけている所は、高さが少し変わるだけ(どこまで上下するかは、平面図からは分からない)
+      const rs = net.risers.filter((c) => c.used && inNet.has(net.find(c.n)) && !(c.open && edges.filter((e) => e.a === net.find(c.n) || e.b === net.find(c.n)).length > 1));
       if (len < (rs.length ? minNet * 0.5 : minNet)) continue;
       // 小さな四角だけの輪は、機器(給湯器など)の外形
       if (len < 4000 && edges.length >= 4 && edges.every((e) => [e.a, e.b].every((n) => edges.filter((f) => f.a === n || f.b === n).length === 2))) continue;
@@ -893,8 +986,10 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
       });
       const seen = new Set();
       const R = rs.map((c) => [id(net.find(c.n)), Math.max(...edges.filter((e) => e.a === net.find(c.n) || e.b === net.find(c.n)).map((e) => e.nominal), 0) || fallback]).filter(([n]) => !seen.has(n) && seen.add(n));
+      // 高さの変わる所(一部が切れた円。管は通りぬけている)
+      const turns = [...new Set(net.risers.filter((c) => c.used && c.open && inNet.has(net.find(c.n)) && index.has(net.find(c.n))).map((c) => id(net.find(c.n))))].filter((n) => !seen.has(n));
       const liq = system.key === "ref" ? Object.fromEntries(E.map((e) => [e[2], [...pairs.values()].find((p) => p.gas === e[2])?.liq ?? liquidFor(e[2])])) : null;
-      nets.push({ layer, system, ...(liq ? { liq } : {}), color: [...colors].sort((p, q) => q[1] - p[1])[0][0], nodes, edges: E, risers: R, len, known, ...(edges.every((e) => e.guess) ? { guess: true } : {}) });
+      nets.push({ layer, system, ...(liq ? { liq } : {}), color: [...colors].sort((p, q) => q[1] - p[1])[0][0], nodes, edges: E, risers: R, ...(turns.length ? { turns } : {}), len, known, ...(edges.every((e) => e.guess) ? { guess: true } : {}) });
     }
   }
   if (near) {
@@ -912,13 +1007,44 @@ export function recognizePipes(entities, { scale = 100, bounds = null, isVisible
 
 const round = (v) => Math.round(v * 1000) / 1000;
 
+/** 立管の印を描くレイヤの名前。 */
+const RISER = /立[上下]|立て?管|竪管/;
+
+/** 中心を、管と違う向きの線がななめに通る丸(ダンパー・壁を通るスリーブの記号)を見分ける。 */
+function slashFinder(entities, scale, isVisible) {
+  const mids = new Grid(500);
+  for (const e of entities) {
+    if (!e || e.type !== "LINE" || !isVisible(e)) continue;
+    const l = mk(e.x1 * scale, e.y1 * scale, e.x2 * scale, e.y2 * scale, e.color);
+    if (l.len < 60 || l.len > 1100) continue;
+    const x = (l.x1 + l.x2) / 2, y = (l.y1 + l.y2) / 2;
+    mids.add({ x, y, l }, x, y, x, y);
+  }
+  return (c) => {
+    // 十字の線は、機器との接続口の印。ななめの線だけを見る
+    return [...mids.find(c.x, c.y, 40)].some((p) => Math.hypot(p.x - c.x, p.y - c.y) < c.r * 0.3 && p.l.len > c.r * 2.15 && p.l.len < c.r * 6 && Math.min(Math.abs(p.l.ux), Math.abs(p.l.uy)) > 0.25);
+  };
+}
+
+/** 口径などの文字の下線(引出線)を除く。 */
+function notLeaders(lines, words) {
+  const grid = new Grid(1000);
+  for (const t of words) if (/\d/.test(t.s)) grid.add(t, t.cx, t.cy, t.cx, t.cy);
+  return lines.filter((l) => l.len < 300 || ![...grid.find((l.x1 + l.x2) / 2, (l.y1 + l.y2) / 2, l.len / 2 + 600)].some((t) => {
+    const p = project(l, t.cx, t.cy);
+    return Math.abs(l.ux * t.ux + l.uy * t.uy) > 0.99 && p.off > t.h * 0.3 && p.off < t.h * 1.5 && p.t > t.w * 0.25 && p.t < l.len - t.w * 0.25 && l.len < t.w * 3;
+  }));
+}
+
 /** 同じ中心の円を、1つにする(いちばん大きい半径)。 */
 function joinRounds(list) {
   const grid = new Grid(200), out = [];
   for (const c of list) {
     const same = [...grid.find(c.x, c.y, 25)].find((q) => Math.hypot(q.x - c.x, q.y - c.y) < 25);
-    if (same) same.r = Math.max(same.r, c.r);
-    else {
+    if (same) {
+      same.r = Math.max(same.r, c.r);
+      same.open &&= c.open;
+    } else {
       const q = { ...c };
       out.push(q);
       grid.add(q, q.x, q.y, q.x, q.y);

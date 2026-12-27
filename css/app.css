@@ -493,13 +493,14 @@ body[data-view="3d"] .ctrl { display: none; }
 .grid2 .search { width: 5.5em; padding: 0 8px; }
 .pick-list { display: flex; flex-direction: column; max-height: 34vh; overflow-y: auto; }
 #pa-rows { min-height: 176px; flex-shrink: 0; }
-.pick-list .opt { min-height: 40px; border-bottom: 1px solid var(--line); color: var(--text); }
+.pick-list .opt { min-height: 40px; flex: none; border-bottom: 1px solid var(--line); color: var(--text); }
 .pick-list .opt input[type="checkbox"] { flex: none; }
 .pick-list .pa-head { background: var(--hover); padding: 0 6px; margin: 0 -2px; }
 .pick-list .pa-row { padding-left: 14px; }
 .two { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
 #pa-sheets { max-height: 24vh; padding-right: 10px; }
 #pa-rows { padding-right: 8px; overflow-x: hidden; }
+#pa-rows input[type="number"] { width: 4.6em; }
 .v3d-edit .src { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 .pick-list input[type="number"] { width: 5.5em; height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
 .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }

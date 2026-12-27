@@ -6,6 +6,7 @@ import { recognizeEquip } from "../js/mep-equip.js";
 import { equipClass, readEquipTable, readLegend, readTexts, symbolReader } from "../js/mep-symbols.js";
 import { buildMep, categoryOf, mergeMep } from "../js/mep-build.js";
 import { chooseMep, mepKindOf, readMepPlan, readMepSheet } from "../js/mep-set.js";
+import { applyLevels, heightOf } from "../js/pipe-level.js";
 import { recognizeElec } from "../js/elec-equip.js";
 import { floorsOf } from "../js/building-set.js";
 import { buildEquip, EQUIP_TYPES, placeEquip } from "../js/equip3d.js";
@@ -113,7 +114,7 @@ test("図形を動かすと、その記号から起こした機器も、一緒�
   assert.deepEqual([q.at, q.rot], [[-2, 5], 90]);
 });
 
-const C = (x, y, r, layer = "記号") => ({ type: "CIRCLE", layer, color: 7, center_x: x, center_y: y, radius: r });
+const ring = (x, y, r, layer = "記号") => ({ type: "CIRCLE", layer, color: 7, center_x: x, center_y: y, radius: r });
 const W4 = (x0, y0, x1, y1) => [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]].map(([a, b, c, d]) => ({ x1: a, y1: b, x2: c, y2: d, thick: 150, openings: [] }));
 
 test("図面の種類: 電気図・計装図・プロット図を、設備の平面図と分ける", () => {
@@ -130,7 +131,7 @@ test("電気図・プロット図からは、配管を作らない(同じ線で�
 });
 
 test("電気の記号: LAN・リモコン・照明・家具を読み、壁の物は、壁の面に付ける", () => {
-  const walls = W4(0, 0, 100, 80), lan = [C(50, 78, 1.5), { ...T("L", 49.4, 77.2, 1.6) }];
+  const walls = W4(0, 0, 100, 80), lan = [ring(50, 78, 1.5), { ...T("L", 49.4, 77.2, 1.6) }];
   const [p] = recognizeElec(lan, { scale: 100, walls });
   assert.equal(p.type, "lan");
   assert.ok(Math.abs(p.y - (8000 - 75)) < 20 && Math.abs(Math.abs(p.rot) - 180) < 1); // 上の壁の、部屋側の面。前は下向き
@@ -154,7 +155,7 @@ test("新しい種類(実験用流し・コンセント・リモコン・家具)
 test("1枚の中に、記号のない下図の写しがあるとき: 記号のある方を、いまの図面の位置に合わせる", () => {
   const cols = [0, 70, 140, 210].flatMap((x) => [0, 80].map((y) => ({ poly: [[x - 4, y - 4], [x + 4, y - 4], [x + 4, y + 4], [x - 4, y + 4]] }))), rooms = ["101", "102", "103", "104", "105"];
   const plan = (dx, dy) => [...cols.flatMap((c) => c.poly.map(([x, y], i) => L(x + dx, y + dy, c.poly[(i + 1) % 4][0] + dx, c.poly[(i + 1) % 4][1] + dy, "柱"))), ...rooms.map((s, i) => T(s, 20 + i * 40 + dx, (i % 2 ? 15 : 70) + dy))];
-  const lan = (dx, dy) => [C(30 + dx, 78 + dy, 1.5), T("L", 29.4 + dx, 77.2 + dy, 1.6)];
+  const lan = (dx, dy) => [ring(30 + dx, 78 + dy, 1.5), T("L", 29.4 + dx, 77.2 + dy, 1.6)];
   const base = { walls: W4(0, 0, 210, 80), columns: cols }, model = { entities: [...plan(1000, 0), ...plan(0, 500), ...lan(0, 500)], writeScale: 100, groups: [] };
   const r = readMepSheet("コンセント設備 1階平面図.jww", model, { base, scale: 100, baseTexts: rooms.map((s, i) => ({ s, x: (20 + i * 40) * 100, y: i % 2 ? 1500 : 7000 })), books: [] });
   assert.deepEqual([r.lost ?? false, r.kind, r.nets.length, r.equips.map((e) => e.type)], [false, "elec", 0, ["lan"]]);
@@ -166,4 +167,43 @@ test("設計図とプロット図の両方にある機器は、少しずれて�
   const plan = { name: "M13", kind: "plan", nets: [], equips: [ac(0), ac(6000)] }, plot = { name: "天井プロット", kind: "plot", nets: [], equips: [ac(1800), ac(6000), ac(14000), { type: "light", x: 500, y: 0, w: 1250, d: 150, rot: 0 }] };
   assert.deepEqual(at(mergeMep([plan, plot], 100)), [["ac4", 0], ["ac4", 6000], ["ac4", 14000], ["light", 500]]);
   assert.deepEqual(at(mergeMep([plot, plan], 100)), [["ac4", 1800], ["ac4", 6000], ["ac4", 14000], ["light", 500]]); // プロット図を開いているとき
+});
+
+const hoop = (x, y, r, layer = "0", color = 7) => ({ type: "CIRCLE", layer, color, line_type: "CONTINUOUS", center_x: x, center_y: y, radius: r });
+const readR = (extra, names = []) => recognizePipes([...LEGEND, ...pipe("R", 0, 100, 0, 3), ...extra], { scale: 100, names: new Map([["配管図", "作図"], ...names]) }).nets;
+
+test("配管: 管の近くにある、流しの排水口などの丸を、立管にしない。立管のレイヤ・管と同じ色の丸は、立管にする", () => {
+  assert.equal(readR([hoop(0, 0, 0.5, "点線", 4)])[0].risers.length, 0);
+  assert.equal(readR([hoop(0, 0, 0.75, "縦", 7)], [["縦", "立上・立下線"]])[0].risers.length, 1);
+  assert.equal(readR([hoop(0, 0, 0.75, "記号", 3)])[0].risers.length, 1);
+  // ななめの線が通る丸(ダンパー・スリーブ)は、立管ではない
+  assert.equal(readR([hoop(0, 0, 0.75, "記号", 3), L(-1, -1, 1, 1, "記号", 7)])[0].risers.length, 0);
+});
+
+test("配管: となりの管の継手の印や、弁の三角を、つないで管にしない", () => {
+  const W = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "給水管", 150), names = new Map();
+  const two = [W(0, 0, 0, 60), W(15, 0, 15, 60), W(0, 0, 15, 0), W(-0.7, 50, 0.7, 50), W(14.3, 50, 15.7, 50), T("20", 6, 49)];
+  const { nets } = recognizePipes(two, { scale: 100, names });
+  assert.equal(nets.length, 1);
+  assert.ok(Math.abs(nets[0].len - 13500) < 100, String(nets[0].len));
+  const tri = [W(0, 0, 60, 0), W(60, 0.6, 63.6, 0), W(60, -0.6, 63.6, 0)];
+  assert.ok(recognizePipes(tri, { scale: 100, names }).nets[0].nodes.every(([x]) => x < 61));
+});
+
+test("高さ: 「全てピット配管」の図面の管は床下。「天井配管」と書き添えた管だけ天井。注記のない図面は、決めない", () => {
+  const W = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "消火管", 150), e = [W(0, 0, 100, 0), W(0, 30, 100, 30), T("65(天井配管)", 40, 31)], note = T("(注) 特記なき限り配管は全てピット配管とする。", 0, 80);
+  const read = (l) => readMepPlan({ entities: l, scale: 100, title: "消火 1階平面図", walls: W4(-10, -20, 110, 60) }).nets.map((n) => [n.nodes[0][1], n.level]).sort((p, q) => p[0] - q[0]);
+  assert.deepEqual(read([...e, note]), [[0, "u"], [30, "c"]]);
+  assert.deepEqual(read(e.slice(0, 2)), [[0, undefined], [30, undefined]]);
+  const sys = { key: "fire", name: "消火", z: 2800, zu: -250 };
+  assert.deepEqual([heightOf(sys, "u"), heightOf(sys, "c"), heightOf(sys, undefined), heightOf(sys, undefined, true)], [-250, 2800, 2800, -250]);
+});
+
+test("高さ: 天井と床下が、つながった管のとき、高さの変わる所で分けて、たての管でつなぐ", () => {
+  const sys = { key: "fire", name: "消火", z: 2800, zu: -250 }, net = { system: sys, color: 1, nodes: [[0, 0], [50, 0], [100, 0]], edges: [[0, 1, 50], [1, 2, 50]], risers: [], turns: [1], len: 10000, known: true };
+  const nets = applyLevels([net], [{ s: "50(天井配管)", cx: 25, cy: 100, h: 250, w: 1800, ux: 1, uy: 0 }], [], 100, "u").map((n) => n);
+  assert.deepEqual(nets.map((n) => n.level).sort(), ["c", "u"]);
+  const { pipes } = buildMep({ nets, equips: [] }, { scale: 100, zOf: (s, n) => heightOf(s, n.level) }), up = pipes.find((p) => p.level === "c");
+  assert.deepEqual([up.z0, up.risers.map((r) => r[2])], [2800, [-250]]);
+  assert.ok(pipes.every((p) => isValidPart({ ...p, id: "a" })));
 });

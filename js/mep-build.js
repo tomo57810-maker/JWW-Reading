@@ -91,14 +91,14 @@ function portOf(e, sys) {
 
 /**
  * 部品にする。
- *   nets: 読み取った網、equips: 読み取った機器(実寸mm)、zOf(system): 系統の高さ、ceilingAt(x,y): 天井の高さ(実寸mm)。なければ usual
+ *   nets: 読み取った網、equips: 読み取った機器(実寸mm)、zOf(system, net): 管の高さ、ceilingAt(x,y): 天井の高さ(実寸mm)。なければ usual
  * 戻り値: { pipes: [部品], equips: [部品] }
  */
 export function buildMep({ nets, equips }, { scale, zOf, ceilingAt = () => null, usual = 2700, risersTo = 100, floor = 0 }) {
-  const ductZ = nets.find((n) => n.system.duct) ? zOf(nets.find((n) => n.system.duct).system) : usual + 250;
+  const duct = nets.find((n) => n.system.duct), ductZ = duct ? zOf(duct.system, duct) : usual + 250;
   const items = equips.map((e) => ({ ...e, place: placeEquip(e, { ceiling: (ceilingAt(e.x, e.y) ?? usual) + floor, duct: ductZ, floor }) }));
   const pipes = nets.map((net) => {
-    const z = zOf(net.system), nodes = net.nodes.map((p) => [...p]), edges = net.edges.map((e) => [...e]), dz = nodes.map(() => 0), deg = new Map(), linked = new Set(), gone = new Set();
+    const z = zOf(net.system, net), nodes = net.nodes.map((p) => [...p]), edges = net.edges.map((e) => [...e]), dz = nodes.map(() => 0), deg = new Map(), linked = new Set(), gone = new Set();
     for (const [a, b] of edges) for (const n of [a, b]) deg.set(n, (deg.get(n) ?? 0) + 1);
     const round = new Map(net.risers.map((r) => [r[0], r[1]]));
     const sizeAt = (n) => Math.max(...edges.filter((e) => e[0] === n || e[1] === n).map((e) => e[2]));
@@ -154,11 +154,13 @@ export function buildMep({ nets, equips }, { scale, zOf, ceilingAt = () => null,
       }
       drop(n, port.z, a, port.at ? world(e, ...port.at) : null);
     }
-    const risers = net.risers.filter(([n]) => !gone.has(n));
+    // 立管の3つめは、つなぐ相手の高さの区分(床下・天井)
+    //   ダクトと、天井配管と書き添えた管の丸は、上の階へ上がる印。床まで下ろさない
+    const risers = net.risers.filter(([n, , to]) => !gone.has(n) && ((net.level !== "c" && !net.system.duct) || to !== undefined)).map(([n, a, to]) => (to === undefined ? [n, a] : [n, a, zOf(net.system, { ...net, level: to === "?" ? undefined : to })]));
     // 室外機・室内機につながらないドレンの端は、床の近くまで下ろす(バルコニーの排水)
     const out = {
       kind: "pipe", ids: [], nodes, edges, risers, z0: z, risersTo, dia: net.edges[0][2], color: net.system.color ?? net.color,
-      sys: net.system.key, label: net.system.name, sized: net.known, auto: true, ...(net.system.duct ? { duct: true } : {}), ...(net.liq ? { liq: net.liq } : {}), ...(net.sheet ? { sheet: true } : {}), ...(net.src ? { src: net.src } : {}),
+      sys: net.system.key, ...(net.level ? { level: net.level } : {}), label: net.system.name, sized: net.known, auto: true, ...(net.system.duct ? { duct: true } : {}), ...(net.liq ? { liq: net.liq } : {}), ...(net.sheet ? { sheet: true } : {}), ...(net.src ? { src: net.src } : {}),
     };
     if (dz.some((v) => v)) out.dz = dz;
     return out;

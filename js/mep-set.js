@@ -5,6 +5,7 @@ import { describeNow, floorsOf, phaseOf, refineByColumns, textsOf } from "./buil
 import { recognizeElec } from "./elec-equip.js";
 import { ductEnds, Field, recognizeEquip } from "./mep-equip.js";
 import { fieldOf, readEquipTable, readLegend, readRefSizes, readTexts, symbolReader } from "./mep-symbols.js";
+import { applyLevels } from "./pipe-level.js";
 import { recognizePipes } from "./pipe-recognize.js";
 import { alignWalls } from "./wall-merge.js";
 import { findColumns, recognizeWalls } from "./wall-recognize.js";
@@ -120,7 +121,8 @@ export function readMepPlan({ entities, scale, isVisible = () => true, names = n
   const good = sure(nets.filter(inBox)), equips = recognizeEquip(entities, { scale, isVisible, names, nets: good, walls, table, bounds: box, field });
   fixUnnamed(good, equips, scale);
   equips.push(...ductEnds(good, walls, equips, scale));
-  return { name: title, kind: k, nets: good, equips, sized, own };
+  const wires = entities.filter((e) => e?.type === "LINE" && isVisible(e)).map((e) => ({ x1: e.x1 * scale, y1: e.y1 * scale, x2: e.x2 * scale, y2: e.y2 * scale }));
+  return { name: title, kind: k, nets: applyLevels(good, texts, wires, scale), equips, sized, own };
 }
 
 /** 文字の付いていない、短い切れ端だけの系統は、配管ではない(省略の印・引出線など)。 */
